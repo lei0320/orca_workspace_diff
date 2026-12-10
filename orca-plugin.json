@@ -2,13 +2,31 @@
   "manifestVersion": 2,
   "id": "workspace-diff",
   "name": "Workspace Diff",
-  "version": "0.18.9",
+  "version": "0.19.0",
   "description": "Uncommitted changes of every repository in the workspace as a GitHub-style split diff, kept live: word-level highlights (toggleable), per-gap expandable context, a whitespace toggle, per-line blame hover anchored under the hovered side, content search, a folder tree with a per-status filter, GitHub's Viewed marks with auto-fold, copy path / open in editor, per-file commit history, and a GitLens-style stash list.",
   "engines": {
     "orca": ">=1.4.248"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
+  "cover": {
+    "path": "docs/screenshots/cover.png",
+    "alt": "The Workspace Diff panel in split view: two repositories, four changed files, and a word-level highlighted change."
+  },
+  "screenshots": [
+    {
+      "path": "docs/screenshots/split-light.png",
+      "alt": "Split view in the light theme: per-repository filter chips, a file list with change badges, and hunks that expand context."
+    },
+    {
+      "path": "docs/screenshots/split-dark.png",
+      "alt": "The same split view in the dark theme."
+    },
+    {
+      "path": "docs/screenshots/inline-dark.png",
+      "alt": "Inline view in the dark theme, one line per change."
+    }
+  ],
   "main": "src/worker.ts",
   "contributes": {
     "panels": [
@@ -34,5 +52,6 @@
     {
       "kind": "workspace:write"
     }
-  ]
+  ],
+  "publisher": "lei0320"
 }
