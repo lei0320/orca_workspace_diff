@@ -1,0 +1,39 @@
+{
+  "name": "orca-workspace-diff",
+  "version": "0.18.9",
+  "private": true,
+  "type": "module",
+  "description": "Orca plugin: the uncommitted changes of every repository in a workspace as a live, GitHub-style split diff.",
+  "license": "MIT",
+  "homepage": "https://github.com/lei0320/orca_workspace_diff#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lei0320/orca_workspace_diff.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lei0320/orca_workspace_diff/issues"
+  },
+  "keywords": [
+    "orca",
+    "orca-plugin",
+    "git",
+    "diff",
+    "code-review"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "types": "orca plugin types .",
+    "typecheck": "tsc -p . --noEmit",
+    "test": "orca plugin test .",
+    "validate": "orca plugin validate .",
+    "dev": "orca plugin dev load .",
+    "reload": "orca plugin dev reload . --approve",
+    "shot": "orca plugin shot . --panel workspace-diff --theme dark --out /tmp/workspace-diff.png"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}

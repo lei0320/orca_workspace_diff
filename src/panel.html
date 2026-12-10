@@ -1,0 +1,3261 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Workspace Diff</title>
+    <style>
+      /* Google Material 3 roles. Orca keeps `--orca-*` and the `dark` class on <html> in
+         step with the app theme; these local names fall back before that class lands. */
+      :root {
+        color-scheme: light;
+        --font: var(--orca-font-sans, "Google Sans", Roboto, -apple-system, "Segoe UI", system-ui, sans-serif);
+        --mono: var(--orca-font-mono, "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, monospace);
+
+        --surface: var(--orca-background, #ffffff);
+        --surface-1: #f7f9fc; /* container low */
+        --surface-2: #f0f4f9; /* container */
+        --surface-3: #e9eef6; /* container high */
+        --on-surface: var(--orca-foreground, #1f1f1f);
+        --on-variant: var(--orca-muted-foreground, #444746);
+        --outline: var(--orca-border, #c4c7c5);
+        --outline-soft: #e7eaee;
+
+        --primary: var(--orca-primary, #0b57d0);
+        --primary-container: #d3e3fd;
+        --on-primary-container: #041e49;
+        /* Picked/selected surfaces: tonal, never a saturated fill. */
+        --pick: #d3e3fd;
+        --on-pick: #041e49;
+
+        /* Diff tones: Google's success/error surfaces, not full-row colour floods. */
+        --add: #e6f4ea;
+        --add-num: #d2ebd8;
+        --del: #fce8e6;
+        --del-num: #f8dcd8;
+        --add-marker: #146c2e;
+        --del-marker: #b3261e;
+        --wadd: #b7e1c0;
+        --wdel: #f7c8c2;
+        --hunk: #e8f0fe;
+        --hunk-fg: #174ea6;
+        --ln: #80868b;
+        --sel: rgba(11, 87, 208, 0.09);
+        --elev1: 0 1px 2px rgba(60, 64, 67, 0.16), 0 1px 3px 1px rgba(60, 64, 67, 0.08);
+        --elev2: 0 2px 6px rgba(60, 64, 67, 0.15), 0 1px 2px rgba(60, 64, 67, 0.3);
+        --elev3: 0 4px 8px 3px rgba(60, 64, 67, 0.15), 0 1px 3px rgba(60, 64, 67, 0.3);
+        --appbar: 85px;
+      }
+      html.dark {
+        color-scheme: dark;
+        --surface: var(--orca-background, #131314);
+        --surface-1: #1b1c1d;
+        --surface-2: #1f2021;
+        --surface-3: #282a2c;
+        --on-surface: var(--orca-foreground, #e3e3e3);
+        --on-variant: var(--orca-muted-foreground, #c4c7c5);
+        --outline: var(--orca-border, #444746);
+        --outline-soft: #2d2f31;
+
+        --primary: var(--orca-primary, #a8c7fa);
+        --primary-container: #0842a0;
+        --on-primary-container: #d3e3fd;
+        --pick: rgba(168, 199, 250, 0.16);
+        --on-pick: #e8f0fe;
+
+        --add: rgba(109, 213, 140, 0.13);
+        --add-num: rgba(109, 213, 140, 0.2);
+        --del: rgba(242, 184, 181, 0.13);
+        --del-num: rgba(242, 184, 181, 0.2);
+        --add-marker: #6dd58c;
+        --del-marker: #f2b8b5;
+        --wadd: rgba(109, 213, 140, 0.34);
+        --wdel: rgba(242, 184, 181, 0.34);
+        --hunk: rgba(168, 199, 250, 0.1);
+        --hunk-fg: #a8c7fa;
+        --ln: #8e918f;
+        --sel: rgba(168, 199, 250, 0.14);
+        --elev1: 0 1px 2px rgba(0, 0, 0, 0.5), 0 1px 3px 1px rgba(0, 0, 0, 0.3);
+        --elev2: 0 2px 6px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.4);
+        --elev3: 0 4px 12px 3px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.4);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font: 12px/1.5 var(--font);
+        color: var(--on-surface);
+        background: var(--surface);
+        -webkit-font-smoothing: antialiased;
+        /* The swap animation slides the diff sideways; no scrollbar may appear for that. */
+        overflow-x: hidden;
+      }
+      :focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 2px;
+        border-radius: 6px;
+      }
+      button,
+      input {
+        font-family: inherit;
+      }
+      #top {
+        position: sticky;
+        top: 0;
+        z-index: 4;
+        background: var(--surface);
+        border-bottom: 1px solid var(--outline-soft);
+        padding-bottom: 6px;
+      }
+      .tbar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 44px;
+        padding: 0 8px 0 14px;
+      }
+      .tbar.tools {
+        height: 34px;
+        padding: 0 8px 0 12px;
+        gap: 2px;
+      }
+      .tbar .grow {
+        flex: 1;
+      }
+      #wsname {
+        font-size: 13.5px;
+        font-weight: 500;
+        letter-spacing: 0.1px;
+        color: var(--on-surface);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      /* A Google "assist chip": hairline pill, mono label, quiet. */
+      #branch {
+        flex: 0 1 auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+        max-width: 45%;
+        height: 22px;
+        padding: 0 9px 0 7px;
+        border: 1px solid var(--outline);
+        border-radius: 999px;
+        color: var(--on-variant);
+        font: 11px var(--mono);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #branch svg {
+        flex: none;
+        opacity: 0.75;
+      }
+      #branch:empty,
+      #branch[hidden] {
+        display: none;
+      }
+      #branch-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      /* M3 icon button: a 32px circle whose state layer is the only chrome. */
+      .iconbtn {
+        flex: none;
+        width: 32px;
+        height: 32px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--on-variant);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: background 0.15s, color 0.15s;
+      }
+      .iconbtn:hover {
+        background: var(--surface-2);
+        color: var(--on-surface);
+      }
+      .iconbtn:active {
+        background: var(--surface-3);
+      }
+      .iconbtn.on {
+        background: var(--pick);
+        color: var(--on-pick);
+      }
+      .iconbtn svg {
+        display: block;
+      }
+      .iconbtn[hidden] {
+        display: none;
+      }
+      /* M3 segmented button, compact: the selected segment is a raised pill. */
+      .seg {
+        flex: none;
+        display: flex;
+        gap: 2px;
+        height: 30px;
+        padding: 2px;
+        border-radius: 999px;
+        background: var(--surface-2);
+      }
+      .seg button {
+        border: 0;
+        background: transparent;
+        color: var(--on-variant);
+        font: 500 11.5px/1 var(--font);
+        letter-spacing: 0.15px;
+        padding: 0 12px;
+        border-radius: 999px;
+        cursor: pointer;
+        transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+      }
+      .seg button:hover {
+        color: var(--on-surface);
+      }
+      .seg button.on {
+        background: var(--surface);
+        color: var(--on-surface);
+        box-shadow: var(--elev1);
+      }
+      #refresh.spin {
+        opacity: 0.45;
+        animation: spin 0.9s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      /* M3 filter chips. */
+      /* Thin, quiet scrollbars: the panel is an app surface, not a document. */
+      ::-webkit-scrollbar {
+        width: 10px;
+        height: 10px;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: var(--outline);
+        border: 3px solid transparent;
+        background-clip: padding-box;
+        border-radius: 999px;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        background: var(--on-variant);
+        border: 3px solid transparent;
+        background-clip: padding-box;
+      }
+      ::-webkit-scrollbar-track,
+      ::-webkit-scrollbar-corner {
+        background: transparent;
+      }
+      #repos {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 10px 12px 0;
+      }
+      #repos:empty {
+        display: none;
+      }
+      .chip {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 26px;
+        padding: 0 11px;
+        border: 1px solid var(--outline);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--on-variant);
+        font: 500 11.5px var(--font);
+        cursor: pointer;
+        transition: background 0.15s, color 0.15s, border-color 0.15s;
+      }
+      .chip:hover {
+        background: var(--surface-2);
+        color: var(--on-surface);
+      }
+      .chip.on {
+        background: var(--pick);
+        border-color: transparent;
+        color: var(--on-pick);
+      }
+      .chip.on::before {
+        content: "✓";
+        font-size: 10px;
+        opacity: 0.85;
+      }
+      /* The status filter: counts per change kind, narrow enough to sit in the summary line. */
+      #statuschips {
+        display: inline-flex;
+        gap: 4px;
+        flex: none;
+      }
+      #statuschips:empty {
+        display: none;
+      }
+      .schip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 20px;
+        padding: 0 7px;
+        border: 1px solid var(--outline);
+        border-radius: 6px;
+        background: transparent;
+        color: var(--on-variant);
+        font: 600 10px/1 var(--mono);
+        cursor: pointer;
+      }
+      .schip:hover {
+        background: var(--surface-2);
+        color: var(--on-surface);
+      }
+      .schip.on {
+        background: var(--pick);
+        border-color: transparent;
+        color: var(--on-pick);
+      }
+      #summary {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 12px 4px;
+        color: var(--on-variant);
+        font-size: 11px;
+      }
+      #summary-text {
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      #summary .spacer {
+        flex: 1;
+      }
+      /* M3 search field: tonal pill, hairline that only shows on hover, no box. */
+      #filter {
+        flex: none;
+        width: 118px;
+        height: 26px;
+        padding: 0 12px 0 26px;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        background: var(--surface-1) no-repeat 8px 50%
+          url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%2380868b'%3E%3Cpath d='M6.5 1a5.5 5.5 0 1 0 3.42 9.81l3.14 3.14 1.06-1.06-3.14-3.14A5.5 5.5 0 0 0 6.5 1Zm0 1.5a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z'/%3E%3C/svg%3E");
+        background-size: 12px;
+        color: var(--on-surface);
+        font: 11.5px var(--font);
+        transition: background-color 0.15s, border-color 0.15s;
+      }
+      #filter[hidden] {
+        display: none;
+      }
+      #filter:hover {
+        border-color: var(--outline-soft);
+      }
+      #filter:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 0;
+        border-color: transparent;
+        background-color: var(--surface);
+      }
+      #filter::placeholder {
+        color: var(--on-variant);
+        opacity: 0.85;
+      }
+      #filter::-webkit-search-cancel-button {
+        -webkit-appearance: none;
+      }
+      /* M3 text button. */
+
+      #files {
+        max-height: 34vh;
+        overflow: auto;
+        padding: 4px 6px 6px;
+      }
+      #files:empty {
+        display: none;
+      }
+      #files[hidden] {
+        display: none;
+      }
+      .frow {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        height: 30px;
+        padding: 0 8px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: inherit;
+        font: 11.5px var(--mono);
+        text-align: left;
+        cursor: pointer;
+        transition: background 0.12s;
+      }
+      .frow:hover {
+        background: var(--surface-2);
+      }
+      .frow.on {
+        background: var(--pick);
+        color: var(--on-pick);
+      }
+      .frow:focus-visible {
+        outline-offset: -2px;
+      }
+      .frow .label {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        text-align: left;
+      }
+      /* Status letter as an M3 tonal badge. */
+      .badge {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 17px;
+        height: 17px;
+        border-radius: 5px;
+        font: 600 10px/1 var(--mono);
+        background: var(--surface-3);
+        color: var(--on-variant);
+      }
+      .st-A {
+        background: var(--add-num);
+        color: var(--add-marker);
+      }
+      .st-D {
+        background: var(--del-num);
+        color: var(--del-marker);
+      }
+      .st-M,
+      .st-R {
+        background: var(--primary-container);
+        color: var(--on-primary-container);
+      }
+      .coarse {
+        flex: none;
+        font: 11px var(--mono);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .add-count {
+        color: var(--add-marker);
+      }
+      .del-count {
+        color: var(--del-marker);
+      }
+      /* GitLens-style content search: every match is marked, Enter walks them. */
+      #sinput {
+        flex: none;
+        width: 128px;
+        height: 26px;
+        padding: 0 10px;
+        border: 1px solid transparent;
+        border-radius: 999px;
+        background: var(--surface-1);
+        color: var(--on-surface);
+        font: 11.5px var(--font);
+      }
+      #sinput[hidden] {
+        display: none;
+      }
+      #sinput:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 0;
+      }
+      #scount {
+        flex: none;
+        font: 11px var(--mono);
+        font-variant-numeric: tabular-nums;
+        color: var(--on-variant);
+      }
+      #scount[hidden] {
+        display: none;
+      }
+      mark.hit {
+        background: #ffd66e;
+        color: #3c2f00;
+        border-radius: 2px;
+      }
+      html.dark mark.hit {
+        background: #8a6d00;
+        color: #ffe9a8;
+      }
+      mark.hit.cur {
+        background: #ff9c2d;
+        color: #241700;
+      }
+      html.dark mark.hit.cur {
+        background: #ffb350;
+        color: #241700;
+      }
+      /* Folder rows in the grouped file list (GitLens's tree view). */
+      .fgroup {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        width: 100%;
+        height: 28px;
+        padding: 0 8px 0 10px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: inherit;
+        font: 600 11.5px var(--mono);
+        text-align: left;
+        cursor: pointer;
+      }
+      .fgroup:hover {
+        background: var(--surface-2);
+      }
+      .fgroup .chev {
+        flex: none;
+        display: inline-flex;
+        transition: transform 0.12s;
+      }
+      .fgroup.closed .chev {
+        transform: rotate(-90deg);
+      }
+      .fgroup .chev .codicon {
+        width: 12px;
+        height: 12px;
+      }
+      .fgroup .fic {
+        flex: none;
+        display: inline-flex;
+        color: var(--primary);
+      }
+      .fgroup .gname {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .fgroup .gcount {
+        flex: none;
+        font: 400 10px/1 var(--mono);
+        padding: 3px 6px;
+        border-radius: 999px;
+        background: var(--surface-3);
+        color: var(--on-variant);
+      }
+      /* M3 outlined card: 12dp corners, hairline outline, no heavy header fill. */
+      /* GitLens's stash list: each stash is a card like a file section. */
+      .stashes .stash {
+        margin: 10px 10px 0;
+        scroll-margin-top: calc(var(--appbar) + 8px);
+        border: 1px solid var(--outline-soft);
+        border-radius: 12px;
+        background: var(--surface);
+        overflow: clip;
+      }
+      .stashes .stash .stashtail {
+        border-top: 1px solid var(--outline-soft);
+      }
+      .stashes .stash .histbar {
+        margin: 0;
+      }
+      .stashes .stash .hsum {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      section.file {
+        margin: 10px 10px 0;
+        /* A jump from the file list must not hide the card under the sticky app bar. */
+        scroll-margin-top: calc(var(--appbar) + 8px);
+        border: 1px solid var(--outline-soft);
+        border-radius: 12px;
+        background: var(--surface);
+        /* clip, not hidden: a scroll container would trap the sticky file header. */
+        overflow: clip;
+      }
+      section.file:last-of-type {
+        margin-bottom: 12px;
+      }
+      .fhead {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        position: sticky;
+        top: var(--appbar);
+        z-index: 2;
+        min-height: 38px;
+        padding: 0 10px;
+        background: var(--surface-1);
+        border-bottom: 1px solid var(--outline-soft);
+        cursor: pointer;
+        user-select: none;
+        transition: background 0.12s;
+      }
+      .fhead:hover {
+        background: var(--surface-2);
+      }
+      .codicon {
+        display: inline-block;
+        width: 15px;
+        height: 15px;
+      }
+      #branch .codicon {
+        width: 11px;
+        height: 11px;
+      }
+      .fhead .chev {
+        flex: none;
+        width: 14px;
+        height: 14px;
+        color: var(--on-variant);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition: transform 0.18s ease;
+      }
+      .fhead .chev .codicon {
+        width: 13px;
+        height: 13px;
+      }
+      section.file.collapsed .chev {
+        transform: rotate(-90deg);
+      }
+      section.file.collapsed .fhead {
+        border-bottom: 0;
+      }
+      section.file.collapsed .body {
+        display: none;
+      }
+      .fhead .fpath {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font: 12px var(--mono);
+        color: var(--on-surface);
+      }
+      .fhead .oldpath {
+        color: var(--on-variant);
+        font: 11px var(--mono);
+        white-space: nowrap;
+      }
+      .fhead .fstat {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .stat {
+        display: inline-flex;
+        gap: 2px;
+        flex: none;
+        align-items: center;
+      }
+      .stat i {
+        width: 7px;
+        height: 7px;
+        border-radius: 2px;
+        background: var(--surface-3);
+        display: inline-block;
+      }
+      .stat i.a {
+        background: var(--add-marker);
+      }
+      .stat i.d {
+        background: var(--del-marker);
+      }
+      .tblwrap {
+        overflow: clip;
+      }
+      table.split,
+      table.inline {
+        table-layout: fixed;
+        width: 100%;
+        border-collapse: collapse;
+        font: 12px/1.6 var(--mono);
+        font-variant-ligatures: none;
+        tab-size: 4;
+      }
+      td.num {
+        padding: 0 7px;
+        text-align: right;
+        color: var(--ln);
+        vertical-align: top;
+        user-select: none;
+        white-space: nowrap;
+        background: var(--surface-1);
+        font-variant-numeric: tabular-nums;
+      }
+      td.code {
+        padding: 0 10px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        vertical-align: top;
+      }
+      /* GitLens's Switch Between Changes: the jump target pulses once. */
+      @keyframes navflash {
+        from {
+          box-shadow: inset 0 0 0 2px var(--primary);
+        }
+        to {
+          box-shadow: inset 0 0 0 0 transparent;
+        }
+      }
+      tr.navflash > td {
+        animation: navflash 1.5s ease-out;
+      }
+      /* Third cell starts the second half either way, so the divider holds when swapped. */
+      table.split td:nth-child(3) {
+        border-left: 1px solid var(--outline-soft);
+      }
+      td.mark {
+        padding: 0 5px;
+        text-align: center;
+        color: var(--ln);
+        user-select: none;
+        font-weight: 600;
+      }
+      td.mark.add {
+        color: var(--add-marker);
+      }
+      td.mark.del {
+        color: var(--del-marker);
+      }
+      /* GitHub's expand band, in M3 clothes: a quiet row with a hairline pill. */
+      td.gapband {
+        padding: 4px 0;
+        text-align: center;
+        cursor: pointer;
+        background: var(--surface);
+      }
+      td.gapband .pill {
+        display: inline-flex;
+        align-items: center;
+        height: 23px;
+        padding: 0 12px;
+        border: 1px solid var(--outline);
+        border-radius: 999px;
+        background: var(--surface);
+        color: var(--on-variant);
+        font: 500 11px var(--font);
+        transition: background 0.15s, color 0.15s, border-color 0.15s;
+      }
+      td.gapband:hover .pill {
+        background: var(--surface-2);
+        color: var(--on-surface);
+        border-color: transparent;
+      }
+      td.ctx,
+      /* The side a change has no line on: a quiet tonal void, not blank paper. */
+      td.gap {
+        background: var(--surface-2);
+      }
+      .w-add {
+        background: var(--wadd);
+        border-radius: 3px;
+      }
+      .w-del {
+        background: var(--wdel);
+        border-radius: 3px;
+      }
+      /* Shiki tokens carry both themes' colors; the panel picks one with a CSS variable. */
+      .tok {
+        color: var(--shk-l, inherit);
+      }
+      html.dark .tok {
+        color: var(--shk-d, inherit);
+      }
+      td.del {
+        background: var(--del);
+      }
+      td.add {
+        background: var(--add);
+      }
+      td.num.del {
+        background: var(--del-num);
+        color: var(--del-marker);
+      }
+      td.num.add {
+        background: var(--add-num);
+        color: var(--add-marker);
+      }
+      td.hunk {
+        background: var(--hunk);
+        color: var(--hunk-fg);
+        padding: 4px 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font: 11px var(--mono);
+        letter-spacing: 0.2px;
+      }
+      /* GitLens's file history: a list button in the file header, a commit list in the body. */
+      .fhead .histbtn {
+        background: none;
+        border: 0;
+        margin-left: 6px;
+        padding: 2px;
+        border-radius: 6px;
+        color: var(--on-variant);
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+      }
+      .fhead .histbtn:hover {
+        color: var(--on-surface);
+        background: var(--surface-2);
+      }
+      .fhead .histbtn.on {
+        color: var(--primary);
+      }
+      /* GitHub's "Viewed": a checkbox in the header, the file dimmed once read. */
+      .fhead .seenbox {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        margin-left: 6px;
+        flex: none;
+        font: 11px var(--font);
+        color: var(--on-variant);
+        cursor: pointer;
+      }
+      .fhead .seenbox input {
+        margin: 0;
+        accent-color: var(--primary);
+        cursor: pointer;
+      }
+      .fhead .seenbox:hover {
+        color: var(--on-surface);
+      }
+      section.file.seen .fhead .fpath,
+      section.file.seen .fhead .fstat {
+        opacity: 0.5;
+      }
+      .frow.seen .label {
+        opacity: 0.5;
+        text-decoration: line-through;
+        text-decoration-color: var(--outline);
+      }
+      .fhead .histbtn.flash {
+        color: var(--primary);
+      }
+      .histbar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 6px 12px;
+        border-bottom: 1px solid var(--outline-soft);
+      }
+      .histbar .hsum {
+        font: 11px var(--mono);
+        color: var(--on-variant);
+      }
+      .histlist {
+        display: flex;
+        flex-direction: column;
+      }
+      .hitem {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        width: 100%;
+        text-align: left;
+        background: none;
+        border: 0;
+        border-bottom: 1px solid var(--outline-soft);
+        padding: 7px 12px;
+        font: 12px var(--font);
+        color: var(--on-surface);
+        cursor: pointer;
+      }
+      .hitem:hover {
+        background: var(--surface-2);
+      }
+      .hitem:last-child {
+        border-bottom: 0;
+      }
+      .hhash {
+        font: 11px var(--mono);
+        color: var(--primary);
+        flex: none;
+      }
+      .hwho {
+        color: var(--on-variant);
+        flex: none;
+        max-width: 12em;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .hitem .hwhen {
+        color: var(--on-variant);
+        font-size: 11px;
+        flex: none;
+      }
+      .hitem .hsum {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      /* Picked rows: a tonal wash plus a primary spine on the number cell. */
+      tr.sel > td {
+        background: var(--sel);
+      }
+      tr.sel > td.num {
+        background: var(--sel);
+        box-shadow: inset 2px 0 0 var(--primary);
+        color: var(--on-surface);
+      }
+      tr[data-row] {
+        cursor: pointer;
+      }
+      tr[data-row]:hover > td {
+        background-image: linear-gradient(rgba(128, 134, 139, 0.07), rgba(128, 134, 139, 0.07));
+      }
+      tr[data-row]:hover > td.num {
+        color: var(--on-surface);
+      }
+      /* M3 snackbar-style action bar: elevated, tonal surface. */
+      #selbar {
+        position: fixed;
+        left: 50%;
+        bottom: 14px;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        max-width: calc(100% - 24px);
+        padding: 7px 8px 7px 16px;
+        background: var(--surface-3);
+        border-radius: 14px;
+        box-shadow: var(--elev3);
+        font: 11.5px var(--font);
+        z-index: 20;
+        animation: barIn 0.18s cubic-bezier(0.2, 0, 0, 1);
+      }
+      #selbar[hidden] {
+        display: none;
+      }
+      /* The quote-the-chat handle: dragging it carries the selection as text/plain. */
+      #sel-drag {
+        display: grid;
+        place-items: center;
+        width: 22px;
+        height: 22px;
+        margin: 0 2px;
+        border-radius: 7px;
+        color: var(--text-2);
+        cursor: grab;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      #sel-drag:hover {
+        background: var(--surface-1);
+        color: var(--text-1);
+      }
+      #sel-drag:active {
+        cursor: grabbing;
+      }
+      @keyframes barIn {
+        from {
+          opacity: 0;
+          transform: translate(-50%, 8px);
+        }
+      }
+      #selbar button {
+        flex: none;
+        height: 27px;
+        padding: 0 12px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--on-surface);
+        font: 500 11.5px var(--font);
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background 0.15s;
+      }
+      #selbar button:hover {
+        background: rgba(128, 134, 139, 0.16);
+      }
+      #selbar button.primary {
+        background: var(--primary);
+        color: #fff;
+      }
+      html.dark #selbar button.primary {
+        background: var(--primary);
+        color: #062e6f;
+      }
+      #selbar button.primary:hover {
+        filter: brightness(1.06);
+      }
+      #selcount {
+        flex: none;
+        white-space: nowrap;
+        font-weight: 500;
+        letter-spacing: 0.1px;
+      }
+      #selnote {
+        flex: 1 1 auto;
+        min-width: 0;
+        color: var(--on-variant);
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .empty .hero {
+        position: relative;
+        width: 54px;
+        height: 54px;
+        margin: 0 auto 14px;
+        display: grid;
+        place-items: center;
+      }
+      /* Three orbiting dots around a pulsing core: small, quick, and quiet. */
+      .empty .hero::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: 50%;
+        background: var(--primary);
+        opacity: 0.22;
+        animation: hero-core 1.6s ease-in-out infinite;
+      }
+      .empty .hero i {
+        position: absolute;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--primary);
+      }
+      .empty .hero i:nth-child(1) { animation: hero-orbit 1.4s linear infinite; }
+      .empty .hero i:nth-child(2) { animation: hero-orbit 1.4s linear infinite; animation-delay: -0.466s; }
+      .empty .hero i:nth-child(3) { animation: hero-orbit 1.4s linear infinite; animation-delay: -0.933s; }
+      @keyframes hero-core {
+        0%, 100% { transform: scale(0.78); opacity: 0.16; }
+        50% { transform: scale(1); opacity: 0.3; }
+      }
+      @keyframes hero-orbit {
+        from { transform: rotate(0deg) translateX(27px) rotate(0deg); }
+        to { transform: rotate(360deg) translateX(27px) rotate(-360deg); }
+      }
+      .empty.loading {
+        gap: 2px;
+        padding: 90px 24px 30px;
+        animation: fadein 0.18s ease-out;
+      }
+      /* GitLens's blame hover, as an M3 inverse-surface tooltip. */
+      #blame {
+        position: fixed;
+        z-index: 60;
+        max-width: min(320px, calc(100vw - 16px));
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: #303134;
+        color: #f1f3f4;
+        box-shadow: var(--elev2);
+        font: 11px/1.55 var(--font);
+        overflow: hidden;
+        animation: fadein 0.12s ease-out;
+      }
+      html.dark #blame {
+        background: #e3e3e3;
+        color: #1f1f1f;
+      }
+      #blame[hidden] {
+        display: none;
+      }
+      #blame b {
+        display: block;
+        font-weight: 500;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #blame span {
+        display: block;
+        opacity: 0.72;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #blame span.summary {
+        opacity: 0.9;
+      }
+      #blame code {
+        opacity: 0.6;
+        font: 10.5px var(--mono);
+        cursor: pointer;
+        text-decoration: underline dotted;
+      }
+      #blame code:hover {
+        opacity: 1;
+        text-decoration: underline;
+      }
+      .note,
+      .empty {
+        padding: 10px 12px;
+        color: var(--on-variant);
+        font-size: 11.5px;
+      }
+      .empty {
+        margin: 16px 12px;
+        padding: 28px 18px;
+        background: var(--surface-1);
+        border-radius: 16px;
+        text-align: center;
+      }
+      .empty b {
+        color: var(--on-surface);
+        display: block;
+        margin-bottom: 4px;
+        font-size: 13px;
+        font-weight: 500;
+      }
+      .empty.loading {
+        animation: fadein 0.18s ease-out;
+      }
+      @keyframes fadein {
+        from {
+          opacity: 0;
+        }
+      }
+      /* Keyboard readers get the same ring everywhere the pointer gets hover. */
+      .iconbtn:focus-visible,
+      .chip:focus-visible,
+      .schip:focus-visible,
+      .seg button:focus-visible,
+      .hitem:focus-visible,
+      #selbar button:focus-visible,
+      #sel-drag:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 2px;
+      }
+      #diff.wd-out {
+        animation: wdSwapOut 0.13s ease-in forwards;
+      }
+      #diff.wd-in {
+        animation: wdSwapIn 0.18s ease-out;
+      }
+      @keyframes wdSwapOut {
+        to {
+          opacity: 0;
+          transform: translateX(var(--wd-dx, -16px));
+        }
+      }
+      @keyframes wdSwapIn {
+        from {
+          opacity: 0;
+          transform: translateX(calc(-1 * var(--wd-dx, -16px)));
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .empty.loading,
+        tr.navflash > td,
+        #selbar,
+        #blame,
+        #diff.wd-out,
+        #diff.wd-in {
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="top">
+      <div class="tbar">
+        <span id="wsname">Workspace Diff</span>
+        <span id="branch" title="Current branch"><svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M14 5.5C14 4.121 12.879 3 11.5 3C10.121 3 9 4.121 9 5.5C9 6.682 9.826 7.669 10.93 7.928C10.744 8.546 10.177 9 9.5 9H6.5C5.935 9 5.419 9.195 5 9.512V4.949C6.14 4.717 7 3.707 7 2.5C7 1.121 5.879 0 4.5 0C3.121 0 2 1.121 2 2.5C2 3.708 2.86 4.717 4 4.949V11.05C2.86 11.282 2 12.292 2 13.499C2 14.878 3.121 15.999 4.5 15.999C5.879 15.999 7 14.878 7 13.499C7 12.317 6.174 11.33 5.07 11.071C5.256 10.453 5.823 9.999 6.5 9.999H9.5C10.723 9.999 11.74 9.115 11.954 7.953C13.116 7.738 14 6.723 14 5.5ZM3 2.5C3 1.673 3.673 1 4.5 1C5.327 1 6 1.673 6 2.5C6 3.327 5.327 4 4.5 4C3.673 4 3 3.327 3 2.5ZM6 13.5C6 14.327 5.327 15 4.5 15C3.673 15 3 14.327 3 13.5C3 12.673 3.673 12 4.5 12C5.327 12 6 12.673 6 13.5ZM11.5 7C10.673 7 10 6.327 10 5.5C10 4.673 10.673 4 11.5 4C12.327 4 13 4.673 13 5.5C13 6.327 12.327 7 11.5 7Z"/></svg><span id="branch-name"></span></span>
+        <span class="grow"></span>
+        <button id="refresh" class="iconbtn" title="Reload the changes">
+        <svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 8C3 5.23858 5.23858 3 8 3C9.63527 3 11.0878 3.78495 12.0005 5H10C9.72386 5 9.5 5.22386 9.5 5.5C9.5 5.77614 9.72386 6 10 6H12.8904C12.8973 6.00014 12.9041 6.00014 12.911 6H13C13.2761 6 13.5 5.77614 13.5 5.5V2.5C13.5 2.22386 13.2761 2 13 2C12.7239 2 12.5 2.22386 12.5 2.5V4.03138C11.4009 2.78613 9.79253 2 8 2C4.68629 2 2 4.68629 2 8C2 11.3137 4.68629 14 8 14C11.1301 14 13.6999 11.6035 13.9756 8.54488C14.0003 8.26985 13.7975 8.0268 13.5225 8.00202C13.2474 7.97723 13.0044 8.1801 12.9796 8.45512C12.75 11.003 10.6079 13 8 13C5.23858 13 3 10.7614 3 8Z"/></svg>
+      </button>
+      </div>
+      <div class="tbar tools">
+        <div class="seg" role="group" aria-label="Diff layout">
+          <button id="mode-split" title="Show old and new side by side">Split</button>
+          <button id="mode-inline" title="Show each line once">Inline</button>
+        </div>
+        <span class="grow"></span>
+        <input id="sinput" type="search" placeholder="Search diff content" aria-label="Search diff content" hidden />
+        <span id="scount" hidden></span>
+        <button id="sbtn" class="iconbtn" title="Search diff content" aria-label="Search diff content">
+        <svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M10.0195 10.7266C9.06578 11.5217 7.83875 12 6.5 12C3.46243 12 1 9.53757 1 6.5C1 3.46243 3.46243 1 6.5 1C9.53757 1 12 3.46243 12 6.5C12 7.83875 11.5217 9.06578 10.7266 10.0195L13.8535 13.1464C14.0488 13.3417 14.0488 13.6583 13.8535 13.8536C13.6583 14.0488 13.3417 14.0488 13.1464 13.8536L10.0195 10.7266ZM11 6.5C11 4.01472 8.98528 2 6.5 2C4.01472 2 2 4.01472 2 6.5C2 8.98528 4.01472 11 6.5 11C8.98528 11 11 8.98528 11 6.5Z"/></svg>
+      </button>
+        <button id="treebtn" class="iconbtn" title="Group by folder" aria-label="Group by folder" hidden>
+        <svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 4.5V6H5.58579C5.71839 6 5.84557 5.94732 5.93934 5.85355L7.29289 4.5L5.93934 3.14645C5.84557 3.05268 5.71839 3 5.58579 3H3.5C2.67157 3 2 3.67157 2 4.5ZM1 4.5C1 3.11929 2.11929 2 3.5 2H5.58579C5.98361 2 6.36514 2.15804 6.64645 2.43934L8.20711 4H12.5C13.8807 4 15 5.11929 15 6.5V11.5C15 12.8807 13.8807 14 12.5 14H3.5C2.11929 14 1 12.8807 1 11.5V4.5ZM2 7V11.5C2 12.3284 2.67157 13 3.5 13H12.5C13.3284 13 14 12.3284 14 11.5V6.5C14 5.67157 13.3284 5 12.5 5H8.20711L6.64645 6.56066C6.36514 6.84197 5.98361 7 5.58579 7H2Z"/></svg>
+      </button>
+        <button id="stashbtn" class="iconbtn" title="Show stashes" aria-label="Show stashes" hidden>
+        <svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6.5 8C6.22386 8 6 8.22386 6 8.5C6 8.77614 6.22386 9 6.5 9H9.5C9.77614 9 10 8.77614 10 8.5C10 8.22386 9.77614 8 9.5 8H6.5ZM1 3.5C1 2.67157 1.67157 2 2.5 2H13.5C14.3284 2 15 2.67157 15 3.5V4.5C15 5.15311 14.5826 5.70873 14 5.91465V11.5C14 12.8807 12.8807 14 11.5 14H4.5C3.11929 14 2 12.8807 2 11.5V5.91465C1.4174 5.70873 1 5.15311 1 4.5V3.5ZM2.5 3C2.22386 3 2 3.22386 2 3.5V4.5C2 4.77614 2.22386 5 2.5 5H13.5C13.7761 5 14 4.77614 14 4.5V3.5C14 3.22386 13.7761 3 13.5 3H2.5ZM3 6V11.5C3 12.3284 3.67157 13 4.5 13H11.5C12.3284 13 13 12.3284 13 11.5V6H3Z"/></svg>
+      </button>
+        <button id="wsbtn" class="iconbtn" title="Ignore whitespace changes" aria-label="Toggle whitespace changes">
+        <svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M7 2H11.5C11.776 2 12 2.224 12 2.5C12 2.776 11.776 3 11.5 3H11V13.5C11 13.776 10.776 14 10.5 14C10.224 14 10 13.776 10 13.5V3H9V13.5C9 13.776 8.776 14 8.5 14C8.224 14 8 13.776 8 13.5V9H7C5.067 9 3.5 7.433 3.5 5.5C3.5 3.567 5.067 2 7 2ZM7 8H8V3H7C5.619 3 4.5 4.119 4.5 5.5C4.5 6.881 5.619 8 7 8Z"/></svg>
+      </button>
+        <button id="wordsbtn" class="iconbtn" title="Word-level highlights" aria-label="Toggle word-level highlights">
+        <svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M15.5 12.5C15.776 12.5 16 12.724 16 13V13.5C16 14.327 15.327 15 14.5 15H1.5C0.673 15 0 14.327 0 13.5V13C0 12.724 0.224 12.5 0.5 12.5C0.776 12.5 1 12.724 1 13V13.5C1 13.775 1.224 14 1.5 14H14.5C14.776 14 15 13.775 15 13.5V13C15 12.724 15.224 12.5 15.5 12.5Z"/><path fill-rule="evenodd" clip-rule="evenodd" d="M4.8584 5.6709C6.16516 5.73603 6.94308 6.48734 6.99707 7.69922L7 7.83594V11.5107C6.996 11.7596 6.80919 11.9649 6.56836 11.998L6.5 12.0029C6.24709 12.0029 6.038 11.8152 6.00488 11.5713L6 11.5029V11.4326C5.341 11.8096 4.73199 12.0029 4.16699 12.0029C2.941 12.0029 2 11.1399 2 9.83594C2.00003 8.68597 2.79247 7.83185 4.10645 7.67285C4.7283 7.59793 5.35918 7.64552 5.99902 7.81348C5.99202 7.07548 5.62762 6.70995 4.80762 6.66895C4.16686 6.637 3.7161 6.72717 3.45215 6.91211C3.22615 7.07111 2.91386 7.01604 2.75586 6.79004C2.5969 6.56404 2.65194 6.25174 2.87793 6.09375C3.31692 5.78579 3.91404 5.65006 4.66699 5.66406L4.8584 5.6709ZM5.79688 8.81836C5.25888 8.67037 4.73558 8.62843 4.22559 8.69043C3.40389 8.79054 2.99902 9.22747 2.99902 9.86035C2.99917 10.5911 3.47413 11.0273 4.16602 11.0273C4.62001 11.0273 5.17799 10.8168 5.83398 10.3848L5.99902 10.2725V8.87891L5.79688 8.81836Z"/><path fill-rule="evenodd" clip-rule="evenodd" d="M9.55078 2.00586C9.78578 2.02986 9.97307 2.21715 9.99707 2.45215C10 2.46907 10 2.48601 10 2.50293V6.60254C10.418 6.22566 10.9371 6.00293 11.5 6.00293C12.881 6.00293 14 7.34596 14 9.00293C14 10.6599 12.881 12.0029 11.5 12.0029C10.9371 12.0029 10.418 11.7802 10 11.4033V11.5029C10 11.7619 9.80278 11.974 9.55078 12C9.53385 12.003 9.51693 12.0029 9.5 12.0029C9.224 12.0029 9 11.7789 9 11.5029V2.50293C9 2.486 9.00095 2.46907 9.00293 2.45215C9.02793 2.20015 9.241 2.00293 9.5 2.00293C9.51692 2.00293 9.53386 2.00388 9.55078 2.00586ZM11.4355 7.00391C11.0307 7.03208 10.5769 7.31545 10.29 7.82227C10.1232 8.12611 10.018 8.49479 10.002 8.89453C9.99995 8.92952 10 8.96597 10 9.00195C10 9.03795 10.001 9.07438 10.002 9.10938C10.018 9.50814 10.1222 9.87582 10.2891 10.1797C10.576 10.6875 11.0307 10.9728 11.4355 11C11.4565 11.002 11.478 11.002 11.5 11.002C11.522 11.002 11.5435 11.001 11.5645 11C11.9693 10.9728 12.424 10.6875 12.7109 10.1797C12.8778 9.87582 12.982 9.50814 12.998 9.10938C13 9.07438 12.999 9.03795 12.998 8.89453C12.982 8.49479 12.8768 8.12611 12.71 7.82227C12.4231 7.31545 11.9693 7.03109 11.5645 7.00391C11.5435 7.00191 11.522 7.00195 11.5 7.00195C11.478 7.00195 11.4565 7.00291 11.4355 7.00391Z"/></svg>
+      </button>
+        <button id="swap" class="iconbtn" title="Swap the two columns" aria-label="Swap columns" hidden>
+        <svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M11.3536 1.64645C11.1583 1.45118 10.8417 1.45118 10.6464 1.64645C10.4512 1.84171 10.4512 2.15829 10.6464 2.35355L12.2929 4H2.5C2.22386 4 2 4.22386 2 4.5C2 4.77614 2.22386 5 2.5 5H12.2929L10.6464 6.64645C10.4512 6.84171 10.4512 7.15829 10.6464 7.35355C10.8417 7.54882 11.1583 7.54882 11.3536 7.35355L13.8536 4.85355C14.0488 4.65829 14.0488 4.34171 13.8536 4.14645L11.3536 1.64645ZM5.35355 9.35355C5.54882 9.15829 5.54882 8.84171 5.35355 8.64645C5.15829 8.45118 4.84171 8.45118 4.64645 8.64645L2.14645 11.1464C1.95118 11.3417 1.95118 11.6583 2.14645 11.8536L4.64645 14.3536C4.84171 14.5488 5.15829 14.5488 5.35355 14.3536C5.54882 14.1583 5.54882 13.8417 5.35355 13.6464L3.70711 12H13.5C13.7761 12 14 11.7761 14 11.5C14 11.2239 13.7761 11 13.5 11H3.70711L5.35355 9.35355Z"/></svg>
+      </button>
+        <button id="fold-toggle" class="iconbtn" hidden aria-label="Collapse all">
+        <svg class="codicon i-collapse" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M14 4.27051C14.5999 4.62053 15 5.26009 15 6V11C15 13.21 13.21 15 11 15H6C5.26009 15 4.62053 14.5999 4.27051 14H11C12.65 14 14 12.65 14 11V4.27051Z"/><path d="M9.5 7C9.776 7 10 7.224 10 7.5C10 7.776 9.776 8 9.5 8H5.5C5.224 8 5 7.776 5 7.5C5 7.224 5.224 7 5.5 7H9.5Z"/><path fill-rule="evenodd" clip-rule="evenodd" d="M11 2C12.103 2 13 2.897 13 4V11C13 12.103 12.103 13 11 13H4C2.897 13 2 12.103 2 11V4C2 2.897 2.897 2 4 2H11ZM4 3C3.449 3 3 3.449 3 4V11C3 11.552 3.449 12 4 12H11C11.551 12 12 11.552 12 11V4C12 3.449 11.551 3 11 3H4Z"/></svg>
+        <svg class="codicon i-expand" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M15 6V11C15 13.21 13.21 15 11 15H6C5.26 15 4.62 14.6 4.27 14H11C12.65 14 14 12.65 14 11V4.27C14.6 4.62 15 5.26 15 6ZM11 13H4C2.897 13 2 12.103 2 11V4C2 2.897 2.897 2 4 2H11C12.103 2 13 2.897 13 4V11C13 12.103 12.103 13 11 13ZM4 12H11C11.551 12 12 11.552 12 11V4C12 3.449 11.551 3 11 3H4C3.449 3 3 4 3.449 4V11C3 11.552 3.449 12 4 12ZM9.5 7H8V5.5C8 5.224 7.776 5 7.5 5C7.224 5 7 5.224 7 5.5V7H5.5C5.224 7 5 7.224 5 7.5C5 7.776 5.224 8 5.5 8H7V9.5C7 9.776 7.224 10 7.5 10C7.776 10 8 9.776 8 9.5V8H9.5C9.776 8 10 7.776 10 7.5C10 7.776 9.776 7 9.5 7Z"/></svg>
+      </button>
+        <button id="prevChange" class="iconbtn" title="Previous change" aria-label="Previous change">
+        <svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.854 7.14576L8.85401 2.14576C8.65901 1.95076 8.34201 1.95076 8.14701 2.14576L3.14601 7.14576C2.95101 7.34076 2.95101 7.65776 3.14601 7.85276C3.34101 8.04776 3.65801 8.04776 3.85301 7.85276L7.99901 3.70676V13.4998C7.99901 13.7758 8.22301 13.9998 8.49901 13.9998C8.77501 13.9998 8.99901 13.7758 8.99901 13.4998V3.70676L13.145 7.85276C13.243 7.95076 13.371 7.99876 13.499 7.99876C13.627 7.99876 13.755 7.94976 13.853 7.85276C14.048 7.65776 14.048 7.34076 13.853 7.14576H13.854Z"/></svg>
+      </button>
+        <button id="nextChange" class="iconbtn" title="Next change" aria-label="Next change">
+        <svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M13.854 8.146C13.659 7.951 13.342 7.951 13.147 8.146L9.00096 12.292V2.5C9.00096 2.224 8.77696 2 8.50096 2C8.22496 2 8.00096 2.224 8.00096 2.5V12.293L3.85496 8.147C3.65996 7.952 3.34296 7.952 3.14796 8.147C2.95296 8.342 2.95296 8.659 3.14796 8.854L8.14796 13.854C8.24596 13.952 8.37396 14 8.50196 14C8.62996 14 8.75796 13.951 8.85596 13.854L13.856 8.854C14.051 8.659 14.051 8.342 13.856 8.147L13.854 8.146Z"/></svg>
+      </button>
+      </div>
+    </div>
+    <div id="repos"></div>
+    <div id="summary">
+      <span id="summary-text"></span>
+      <span id="statuschips"></span>
+      <span class="spacer"></span>
+      <input id="filter" type="search" placeholder="Filter files" aria-label="Filter files" hidden />
+    </div>
+    <div id="files"></div>
+    <main id="diff"></main>
+    <div id="selbar" hidden>
+      <span id="selcount"></span>
+      <span id="selnote"></span>
+      <span id="sel-drag" draggable="true" tabindex="0" role="button" title="Drag into the chat composer to quote this selection">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="6" cy="3.5" r="1.3"/><circle cx="10" cy="3.5" r="1.3"/><circle cx="6" cy="8" r="1.3"/><circle cx="10" cy="8" r="1.3"/><circle cx="6" cy="12.5" r="1.3"/><circle cx="10" cy="12.5" r="1.3"/></svg>
+      </span>
+      <button id="sel-chat" class="primary" title="Send these lines to the agent terminal, or copy them for Orca's chat">Add to chat</button>
+      <button id="sel-copy" title="Copy these lines">Copy</button>
+      <button id="sel-clear" title="Clear the selection (Esc)">Clear</button>
+    </div>
+    <div id="blame" hidden></div>
+    <script>
+      // The frame installs `orca` as a global already; never redeclare that name.
+      const api = window.orca
+      // Orca's own language decides every fixed string; English is the fallback.
+      const ZH = (api.locale || '').toLowerCase().startsWith('zh')
+      const L = ZH
+        ? {
+            panel: '工作区 Diff',
+            reading: '正在读取变更',
+            readingDetail: '正在读取工作区。',
+            switching: '正在切换工作区',
+            readingIn: (name) => '正在读取 ' + name + ' 的变更。',
+            readFailed: '无法读取变更',
+            noWorkspace: '未聚焦工作区',
+            noWorkspaceDetail: '先打开一个工作区，再回到此面板。',
+            noRepo: '没有 git 仓库',
+            noRepoDetail: '此工作区里没有可展示 diff 的仓库。',
+            clean: '没有未提交变更',
+            cleanDetail: '工作区与 HEAD 一致；已提交的内容不在此面板。',
+            noMatch: '没有匹配的文件',
+            noMatchDetail: '清除筛选可查看全部变更文件。',
+            loadingFile: '加载中…',
+            expandN: (n) => `展开 ${n} 行`,
+            bandTip: '点击展开 40 行；Shift-点击展开全部',
+            wsTitle: '忽略空白变化',
+            searchTitle: '搜索 diff 内容（回车跳到下一处）',
+            searchNone: '无匹配',
+            treeTitle: '按文件夹分组',
+            uncommitted: '未提交',
+            blameOpen: '点开这个提交',
+            histTitle: '查看提交历史',
+            viewed: '已读',
+            viewedTitle: '标记为已读：文件改动后会自己取消',
+            copyPath: '复制路径',
+            openEditor: '在编辑器中打开',
+            openNeedsWorkspace: '此工作区没有可用于打开编辑器的 id。',
+            histEmpty: '该文件没有提交历史。',
+            histBack: '返回列表',
+            stashTitle: '查看 Stash 列表',
+            stashNone: '没有 Stash',
+            stashNoneDetail: '这个工作区的仓库都没有 stash。',
+            stashBack: '返回文件列表',
+            mergeCommit: '合并提交没有单一两列 diff，无法展示。',
+            rel: (s) =>
+              s < 60 ? '刚刚'
+              : s < 3600 ? Math.floor(s / 60) + ' 分钟前'
+              : s < 86400 ? Math.floor(s / 3600) + ' 小时前'
+              : s < 2592000 ? Math.floor(s / 86400) + ' 天前'
+              : s < 31536000 ? Math.floor(s / 2592000) + ' 个月前'
+              : Math.floor(s / 31536000) + ' 年前',
+            fileErr: '无法加载 diff：',
+            fileChanged: '文件已不在变更列表，请刷新。',
+            remoteWorkspace: '工作区不在本机（远程工作区？）',
+            oneFile: ' 个文件有变更',
+            files: ' 个文件有变更',
+            line: ' 行',
+            lines: ' 行',
+            collapse: '全部折叠',
+            expand: '全部展开',
+            allRepos: '全部仓库',
+            pasted: (agent) => '已粘贴到 ' + agent,
+            copied: '已复制 — 粘贴到聊天输入框（⌘V）',
+            copiedShort: '已复制',
+            copyBlocked: '此窗口禁止复制。',
+            pickHint: '⌘/Ctrl 点击或扫选行加入对话；不按键可直接选中代码复制',
+            emptySelection: '没有选中内容。',
+            tooLarge: '选区太大，无法粘贴 — 少选几行。',
+            noTerminal: '当前聊天没有可写入的终端，已复制 — 粘贴到输入框（⌘V）',
+            collapseFile: '折叠/展开该文件',
+            binary: '二进制文件 — 无文本 diff',
+            noTextChanges: '此文件没有文本改动',
+            truncated: 'Diff 过大，已截断，仅显示部分。',
+            renamedFrom: '改自'
+          }
+        : {
+            panel: 'Workspace Diff',
+            reading: 'Reading changes',
+            readingDetail: 'Reading the working tree.',
+            switching: 'Switching workspace',
+            readingIn: (name) => 'Reading changes in ' + name + '.',
+            readFailed: 'Could not read changes',
+            noWorkspace: 'No workspace focused',
+            noWorkspaceDetail: 'Open a workspace, then come back to this panel.',
+            noRepo: 'No git repository',
+            noRepoDetail: 'This workspace has no repositories to diff.',
+            clean: 'Nothing uncommitted',
+            cleanDetail: 'Working tree matches HEAD; committed work is not shown here.',
+            noMatch: 'No matching file',
+            noMatchDetail: 'Clear the filter to see every changed file.',
+            loadingFile: 'Loading…',
+            expandN: (n) => `Expand ${n} lines`,
+            bandTip: 'Click to expand 40 lines; Shift-click to expand the whole gap',
+            wsTitle: 'Ignore whitespace changes',
+            searchTitle: 'Search the diff content (Enter jumps to the next match)',
+            searchNone: 'No matches',
+            treeTitle: 'Group by folder',
+            uncommitted: 'Uncommitted',
+            blameOpen: 'Open this commit',
+            histTitle: 'Show file history',
+            viewed: 'Viewed',
+            viewedTitle: 'Mark as viewed; an edit to the file clears it',
+            copyPath: 'Copy path',
+            openEditor: 'Open in editor',
+            openNeedsWorkspace: 'This workspace has no id to open an editor with.',
+            histEmpty: 'No commit history for this file.',
+            histBack: 'Back to history',
+            stashTitle: 'Show stashes',
+            stashNone: 'No stashes',
+            stashNoneDetail: 'No repository in this workspace has a stash.',
+            stashBack: 'Back to the files',
+            mergeCommit: 'Merge commits have no single two-sided diff to show.',
+            rel: (s) =>
+              s < 60 ? 'just now'
+              : s < 3600 ? Math.floor(s / 60) + ' minutes ago'
+              : s < 86400 ? Math.floor(s / 3600) + ' hours ago'
+              : s < 2592000 ? Math.floor(s / 86400) + ' days ago'
+              : s < 31536000 ? Math.floor(s / 2592000) + ' months ago'
+              : Math.floor(s / 31536000) + ' years ago',
+            fileErr: 'Could not load diff: ',
+            fileChanged: 'File is no longer changed; refresh.',
+            remoteWorkspace: 'Workspace folder is not on this machine (remote workspace?)',
+            oneFile: ' file changed',
+            files: ' files changed',
+            line: ' line',
+            lines: ' lines',
+            collapse: 'Collapse all',
+            expand: 'Expand all',
+            allRepos: 'All repos',
+            pasted: (agent) => 'Pasted into ' + agent,
+            copied: 'Copied — paste into the chat',
+            copiedShort: 'Copied',
+            copyBlocked: 'Copy is blocked in this window.',
+            pickHint: '⌘/Ctrl-click or sweep rows to pick; without it, select code to copy',
+            emptySelection: 'Nothing selected.',
+            tooLarge: 'Selection is too large to paste — pick fewer lines.',
+            noTerminal: 'This chat has no writable terminal, so the block was copied — paste it into the input.',
+            collapseFile: 'Collapse or expand this file',
+            binary: 'Binary file — no text diff',
+            noTextChanges: 'No text changes in this file',
+            truncated: 'Diff truncated — too large for one view.',
+            renamedFrom: 'from'
+          }
+      // Worker error codes → local text; anything else is a raw message.
+      const CODES = {
+        no_agent_terminal: 'noTerminal',
+        empty_selection: 'emptySelection',
+        too_large: 'tooLarge',
+        file_changed: 'fileChanged',
+        remote_workspace: 'remoteWorkspace',
+        merge_commit: 'mergeCommit',
+        no_history: 'histEmpty',
+        no_stashes: 'stashNone',
+        no_stash: 'stashNone'
+      }
+      const localize = (code) => (code && CODES[code] ? L[CODES[code]] : code)
+      // Orca renders the tab title from the manifest (a plain string, no locale
+      // support), so only the html <title> and the placeholder can follow the UI language.
+      document.title = L.panel
+      document.getElementById('wsname').textContent = L.panel
+      const state = {
+        data: null,
+        // Snapshot stamp: an identical push must not rebuild the view.
+        stamp: null,
+        error: null,
+        repo: 'all',
+        gen: 0,
+        active: null,
+        loading: false,
+        token: 0,
+        queue: [],
+        inflight: 0,
+        loaded: {},
+        sections: new Map(),
+        // Picked rows, per file: the ids chosen, the rows behind them, and repo/path.
+        sel: new Map(),
+        rows: new Map(),
+        meta: new Map(),
+        anchor: null,
+        // The prefetched selection block the drag handle carries (built by the worker).
+        selBlock: '',
+        noTerminal: false,
+        blockTimer: null,
+        // The row the last change-jump landed on; the next jump moves from here.
+        navEl: null,
+        // A row sweep in progress: the row the drag started on and the ids it currently covers.
+        drag: null,
+        swept: false,
+        query: '',
+        // File keys the reader collapsed by hand; a re-render keeps them folded.
+        collapsed: new Set(),
+        // File keys the reader folded or unfolded by hand: the Viewed auto-fold defers to them.
+        handFold: new Set(),
+        // The GitLens-style stash view: a whole-panel toggle, answers cached per generation.
+        stashView: false,
+        stashCache: new Map(),
+        // File keys whose commit history is open (GitLens's file history view).
+        hist: new Map(),
+        // Set the moment a workspace switch is seen, so render can say what it is loading.
+        pendingName: '',
+        // A repository changed while the panel was hidden; reload when it is in sight again.
+        dirty: false,
+        loadSeq: 0,
+        // A narrow sidebar has no room for two columns; the buttons still force either way.
+        swap: localStorage.getItem('wd-swap') === '1',
+        // GitLens-style whitespace hiding, kept across panel opens.
+        ws: localStorage.getItem('wd-ws') !== '0',
+        // Word-level highlight rendering (the marks themselves ship with the rows).
+        words: localStorage.getItem('wd-words') !== '0',
+        // GitLens-style content search over the rendered rows.
+        search: '',
+        hits: [],
+        hitCur: -1,
+        // The status filter: '' shows every kind, else the single kind picked.
+        status: '',
+        // GitHub's "Viewed" per file: key -> the diff it was read at, so an edit re-opens it.
+        viewed: readViewed(),
+        // The grouped file list (GitLens's tree view).
+        tree: localStorage.getItem('wd-tree') === '1',
+        treeFold: new Set(),
+        // The last rendered file list, so a folder toggle can re-render the tree alone.
+        listArgs: null,
+        split: window.innerWidth >= 560
+      }
+
+      const $ = (id) => document.getElementById(id)
+      if (ZH) {
+        $('filter').placeholder = '筛选文件'
+        $('filter').setAttribute('aria-label', '筛选文件')
+        $('sel-chat').textContent = '添加到对话'
+        $('sel-copy').textContent = '复制'
+        $('sel-clear').textContent = '清除'
+        $('mode-split').title = '并排显示新旧两列'
+        $('mode-inline').title = '每行只显示一次'
+        $('swap').title = '交换左右两列'
+        $('wsbtn').title = L.wsTitle
+        $('wordsbtn').title = '词级高亮'
+        $('sbtn').title = L.searchTitle
+        $('sinput').placeholder = '搜索 diff 内容'
+        $('sinput').setAttribute('aria-label', '搜索 diff 内容')
+        $('treebtn').title = L.treeTitle
+        $('stashbtn').title = L.stashTitle
+        $('stashbtn').setAttribute('aria-label', L.stashTitle)
+        $('prevChange').title = '上一处改动'
+        $('nextChange').title = '下一处改动'
+        $('swap').setAttribute('aria-label', '交换两列')
+        $('refresh').title = '重新加载变更'
+        $('sel-chat').title = '把这些行发给代理终端；Orca 原生聊天则复制'
+        $('sel-drag').title = '拖到聊天输入框，引用此选区'
+        $('sel-copy').title = '复制这些行'
+        $('sel-clear').title = '清除选择（Esc）'
+        $('branch').title = '当前分支'
+        $('branch').setAttribute('aria-label', '当前分支')
+        $('refresh').setAttribute('aria-label', '重新加载变更')
+        $('sbtn').setAttribute('aria-label', '搜索 diff 内容')
+        $('treebtn').setAttribute('aria-label', '按文件夹分组')
+        $('wsbtn').setAttribute('aria-label', L.wsTitle)
+        $('wordsbtn').setAttribute('aria-label', '词级高亮')
+        $('mode-split').setAttribute('aria-label', '并排显示新旧两列')
+        $('mode-inline').setAttribute('aria-label', '每行只显示一次')
+        $('prevChange').setAttribute('aria-label', '上一处改动')
+        $('nextChange').setAttribute('aria-label', '下一处改动')
+        document.documentElement.lang = 'zh-CN'
+      }
+      function el(tag, cls, text) {
+        const node = document.createElement(tag)
+        if (cls) node.className = cls
+        if (text != null) node.textContent = text
+        return node
+      }
+
+      function allFiles() {
+        const out = []
+        for (const repo of state.data ? state.data.repos : []) {
+          for (const file of repo.files) out.push({ repo: repo.name, root: repo.path, file })
+        }
+        return out
+      }
+
+      function cellClass(cell) {
+        return cell ? cell.kind : 'gap'
+      }
+
+      function codeCell(cell, side) {
+        const td = el('td', 'code ' + cellClass(cell) + ' ' + side)
+        const pane = el('div', 'ln ' + side)
+        if (cell) fillCode(pane, cell)
+        pane.scrollLeft = 0
+        td.append(pane)
+        return td
+      }
+
+      // A changed line's words carry their own marks (GitHub's darker word tint); Shiki tokens
+      // carry both themes' colors, and the two overlap by splitting tokens at mark boundaries.
+      function tokSpan(text, tok, mark) {
+        const span = el('span', mark ? 'w-' + mark + ' tok' : 'tok', text)
+        if (tok.l) span.style.setProperty('--shk-l', tok.l)
+        if (tok.d) span.style.setProperty('--shk-d', tok.d)
+        return span
+      }
+
+      function fillCode(node, cell) {
+        const segs = cell.segs && state.words ? cell.segs : null
+        if (cell.toks && cell.toks.reduce((n, t) => n + t.t.length, 0) === cell.text.length) {
+          if (segs) {
+            let si = 0
+            let sp = 0
+            let seg = segs[0]
+            for (const tok of cell.toks) {
+              for (let tp = 0; tp < tok.t.length; ) {
+                if (!seg) return // tokens longer than segs should not happen; text loss beats garbage
+                const take = Math.min(seg.v.length - sp, tok.t.length - tp)
+                node.append(tokSpan(tok.t.slice(tp, tp + take), tok, seg.k))
+                tp += take
+                sp += take
+                if (sp >= seg.v.length) {
+                  seg = segs[++si]
+                  sp = 0
+                }
+              }
+            }
+            return
+          }
+          for (const tok of cell.toks) node.append(tokSpan(tok.t, tok))
+          return
+        }
+        if (segs) {
+          for (const seg of segs) node.append(el('span', 'w-' + seg.k, seg.v))
+        } else node.textContent = cell.text
+      }
+
+      /** A row's identity inside its file: stable across re-renders and layout switches. */
+      function rowId(row) {
+        return (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '')
+      }
+
+      function picked(key) {
+        let ids = state.sel.get(key)
+        if (!ids) {
+          ids = new Set()
+          state.sel.set(key, ids)
+        }
+        return ids
+      }
+
+      function tagRow(tr, row, key) {
+        const id = rowId(row)
+        tr.dataset.row = id
+        tr.dataset.key = key
+        // Which physical cell holds each side; the blame tooltip anchors under the hovered one.
+        tr.dataset.oldCell = String(state.swap ? 3 : 1)
+        tr.dataset.newCell = String(state.swap ? 1 : 3)
+        let rows = state.rows.get(key)
+        if (!rows) {
+          rows = new Map()
+          state.rows.set(key, rows)
+        }
+        rows.set(id, row)
+        if (picked(key).has(id)) tr.classList.add('sel')
+        return tr
+      }
+
+      function rowEl(row, key, hunk) {
+        const tr = tagRow(el('tr'), row, key)
+        tr.dataset.hunk = String(hunk)
+        // Swapped: the new side comes first; the colgroup is symmetric so widths still line up.
+        const cells = [
+          el('td', 'num ' + cellClass(row.left), row.left ? String(row.left.n) : ''),
+          codeCell(row.left, 'left'),
+          el('td', 'num ' + cellClass(row.right), row.right ? String(row.right.n) : ''),
+          codeCell(row.right, 'right')
+        ]
+        tr.append(...(state.swap ? [cells[2], cells[3], cells[0], cells[1]] : cells))
+        return tr
+      }
+
+      // One row per side in split mode; one row per line (as GitHub's unified view) otherwise.
+      // Both halves of a change block share the parent row's id, so a pick keeps the pair together.
+      function inlineRows(row, tbody, key, hunk) {
+        // A context line lives on both sides with the same text: render it once (GitHub's
+        // unified view shows one number, the new side's).
+        const cells = row.left && row.right && row.left.kind === 'ctx' && row.right.kind === 'ctx'
+          ? [row.right]
+          : [row.left, row.right].filter(Boolean)
+        for (const cell of cells) {
+          const tr = tagRow(el('tr'), row, key)
+          tr.dataset.hunk = String(hunk)
+          const mark = cell.kind === 'add' ? '+' : cell.kind === 'del' ? '-' : ' '
+          const code = el('td', 'code ' + cell.kind)
+          fillCode(code, cell)
+          tr.append(el('td', 'num ' + cell.kind, String(cell.n)), el('td', 'mark ' + cell.kind, mark), code)
+          tbody.append(tr)
+        }
+      }
+
+      function gapRow(count, from, ofrom, hunkIdx, key) {
+        const tr = el('tr', 'gaprow')
+        const td = el('td', 'gapband')
+        td.append(el('span', 'pill', L.expandN(count)))
+        td.colSpan = state.split ? 4 : 3
+        td.title = L.bandTip
+        td.dataset.from = String(from)
+        td.dataset.ofrom = String(ofrom)
+        td.dataset.count = String(count)
+        td.dataset.hunk = String(hunkIdx)
+        td.tabIndex = 0
+        td.setAttribute('role', 'button')
+        td.setAttribute('aria-label', L.expandN(count))
+        td.onclick = (event) => expandGap(td, key, event.shiftKey)
+        td.onkeydown = (event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          expandGap(td, key, event.shiftKey)
+        }
+        tr.append(td)
+        return tr
+      }
+
+      // GitHub's expand band, one gap at a time: the band knows both sides' line numbers,
+      // so a click fetches only its own skipped lines from the worktree and splices them
+      // into the answer — re-renders (split switch, word toggle) keep them. Headers are
+      // recomputed because a grown hunk owns more rows than git reported.
+      async function expandGap(td, key, all) {
+        const meta = state.meta.get(key)
+        const answer = state.loaded[key]
+        if (!meta || !answer?.file) return
+        const from = Number(td.dataset.from)
+        const hunkIdx = Number(td.dataset.hunk)
+        const take = Math.min(Number(td.dataset.count), all ? 2000 : 40)
+        try {
+          const res = await api.plugin.request('diff.context', {
+            gen: state.gen,
+            root: meta.root,
+            path: meta.path,
+            from,
+            count: take
+          })
+          if (!res.lines?.length) return
+          const hunk = answer.file.hunks[hunkIdx - 1] ?? answer.file.hunks[0]
+          if (!hunk) return
+          const rows = res.lines.map((text, i) => ({
+            left: { n: Number(td.dataset.ofrom) + i, text, kind: 'ctx' },
+            right: { n: from + i, text, kind: 'ctx' }
+          }))
+          if (hunkIdx === 0) hunk.rows.unshift(...rows)
+          else hunk.rows.push(...rows)
+          if (hunkIdx === answer.file.hunks.length) {
+            answer.file.after = Math.max(0, (answer.file.after || 0) - rows.length)
+          }
+          hunk.header = hunkHeader(hunk)
+          // Through the shared re-render gate, so open history views survive and the search
+          // marks (which live in the old rows) are applied again.
+          rerender(key)
+        } catch {
+          // A failed fetch keeps the band; the click can be repeated.
+        }
+      }
+
+      function hunkHeader(hunk) {
+        const first = hunk.rows[0]
+        if (!first?.left || !first?.right) return hunk.header
+        const oldCount = hunk.rows.filter((row) => row.left).length
+        const newCount = hunk.rows.filter((row) => row.right).length
+        return `@@ -${first.left.n},${oldCount} +${first.right.n},${newCount} @@`
+      }
+
+      function diffTable(file, key) {
+        if (file.binary) return el('div', 'note', L.binary)
+        if (!file.hunks.length) return el('div', 'note', L.noTextChanges)
+        const tbody = el('tbody')
+        // table-layout: fixed sizes columns from the first row, and the first row here is
+        // the colspan hunk header — so the widths must come from a colgroup instead.
+        const widths = state.split
+          ? ['3.4em', 'calc(50% - 3.4em)', '3.4em', 'calc(50% - 3.4em)']
+          : ['3.4em', '1.25em', 'calc(100% - 4.65em)']
+        const colgroup = el('colgroup')
+        for (const width of widths) {
+          const col = el('col')
+          col.style.width = width
+          colgroup.append(col)
+        }
+        const table = el('table', state.split ? 'split' : 'inline')
+        table.append(colgroup, tbody)
+        // The lines git skipped between hunks, one expand band per gap. Old and new
+        // line numbers both move with the rows, so each band can fetch its own lines.
+        // The first hunk's band (lines above it) comes free from 0; the file's tail is
+        // a gap too — the worker reports it as `after`.
+        let prevLeft = 0
+        let prevRight = 0
+        // A commit-diff view has no expand bands: gap lines would come from the worktree, not
+        // that commit, so the bands would lie.
+        const bands = !key.includes('\u0001')
+        for (let h = 0; h < file.hunks.length; h++) {
+          const hunk = file.hunks[h]
+          const first = hunk.rows[0]
+          if (first) {
+            const gaps = [first.left ? first.left.n - prevLeft - 1 : -1, first.right ? first.right.n - prevRight - 1 : -1]
+            const gap = gaps.filter((n) => n >= 0).reduce((a, b) => Math.min(a, b), Infinity)
+            if (gap > 0 && bands) tbody.append(gapRow(gap, prevRight + 1, prevLeft + 1, h, key))
+          }
+          // A hunk that continues the lines above it (a gap fully expanded, or a diff that
+          // starts at the top of the file) is not its own hunk any more — GitHub drops the
+          // `@@` row there, and so does git when -U grows enough to merge hunks.
+          const glued = first && [first.left, first.right].every(
+            (side, i) => !side || side.n === ((i ? prevRight : prevLeft) + 1)
+          ) && ((first.left ? prevLeft : 0) > 0 || (first.right ? prevRight : 0) > 0)
+          if (!glued) {
+            const tr = el('tr')
+            const td = el('td', 'hunk', hunk.header)
+            td.colSpan = state.split ? 4 : 3
+            tr.append(td)
+            tbody.append(tr)
+          }
+          for (const row of hunk.rows) {
+            if (row.left) prevLeft = row.left.n
+            if (row.right) prevRight = row.right.n
+            state.split ? tbody.append(rowEl(row, key, h)) : inlineRows(row, tbody, key, h)
+          }
+        }
+        if (file.after && bands) tbody.append(gapRow(file.after, prevRight + 1, prevLeft + 1, file.hunks.length, key))
+        const wrap = el('div', 'tblwrap')
+        wrap.append(table)
+        return wrap
+      }
+
+      // Cached diffs are keyed by repository + path, so re-rendering (filter, repo chip,
+      // layout switch) never re-asks the worker for a file it already has.
+      function fileKey(entry) {
+        return entry.root + '\u0000' + entry.file.path
+      }
+
+      // A stored diff a reader has already gone through: the stamps live in localStorage.
+      function readViewed() {
+        try {
+          const raw = JSON.parse(localStorage.getItem('wd-viewed') || '{}')
+          return new Map(Object.entries(raw).filter(([, stamp]) => typeof stamp === 'string'))
+        } catch (error) {
+          return new Map()
+        }
+      }
+
+      // The summary is enough: any edit moves one of these numbers.
+      function viewedStamp(entry) {
+        const file = entry.file
+        return file.status + ':' + file.additions + ':' + file.deletions
+      }
+
+      function isViewed(entry) {
+        return state.viewed.get(fileKey(entry)) === viewedStamp(entry)
+      }
+
+      function saveViewed() {
+        localStorage.setItem('wd-viewed', JSON.stringify(Object.fromEntries(state.viewed)))
+      }
+
+      function setViewed(entry, viewed) {
+        const key = fileKey(entry)
+        if (viewed) state.viewed.set(key, viewedStamp(entry))
+        else state.viewed.delete(key)
+        saveViewed()
+        for (const section of state.sections.values()) {
+          if (section.dataset.key !== key) continue
+          section.classList.toggle('seen', viewed)
+          // Ticking Viewed folds the file right away, unticking opens it — unless the
+          // reader's own fold state says otherwise.
+          if (!state.handFold.has(key)) setCollapsed(section, viewed)
+        }
+        for (const row of document.querySelectorAll('.frow')) {
+          if (row.dataset.key === key) row.classList.toggle('seen', viewed)
+        }
+      }
+
+      function setCollapsed(section, collapsed, byHand) {
+        section.classList.toggle('collapsed', collapsed)
+        section.querySelector('.fhead').setAttribute('aria-expanded', String(!collapsed))
+        const key = section.dataset.key
+        if (key) collapsed ? state.collapsed.add(key) : state.collapsed.delete(key)
+        if (key && byHand) state.handFold.add(key)
+        // Folding one file by hand must show on the all-files button too.
+        updateFoldToggle()
+      }
+
+      function toggleSection(section) {
+        setCollapsed(section, !section.classList.contains('collapsed'), true)
+      }
+
+      /** GitHub's five-block diffstat: green share of the additions, red for deletions. */
+      function statBar(add, del) {
+        const bar = el('span', 'stat')
+        const total = add + del
+        const green = total ? Math.max(1, Math.round((add / total) * 5)) : 0
+        for (let i = 0; i < green; i++) bar.append(el('i', 'a'))
+        for (let i = green; i < 5; i++) bar.append(el('i', total ? 'd' : ''))
+        return bar
+      }
+
+      // vscode-codicons (MIT), copied verbatim — the same set the rest of the header uses.
+      const ICON_COPY = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 5V12.73C2.4 12.38 2 11.74 2 11V5C2 2.79 3.79 1 6 1H9C9.74 1 10.38 1.4 10.73 2H6C4.35 2 3 3.35 3 5ZM11 15H6C4.897 15 4 14.103 4 13V5C4 3.897 4.897 3 6 3H11C12.103 3 13 3.897 13 5V13C13 14.103 12.103 15 11 15ZM12 5C12 4.448 11.552 4 11 4H6C5.448 4 5 4.448 5 5V13C5 13.552 5.448 14 6 14H11C11.552 14 12 13.552 12 13V5Z"/></svg>'
+      const ICON_OPEN = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.58594 1.00098C8.98394 1.00098 9.36646 1.15943 9.64746 1.44043L12.5605 4.35352C12.8415 4.63552 13.001 5.01704 13.001 5.41504V13.001C13.001 14.106 12.106 15.001 11.001 15.001H5.00098C3.89599 15.001 3.00098 14.106 3.00098 13.001V6.00098H4.00098V13.001C4.00098 13.553 4.44899 14.001 5.00098 14.001H11.001C11.553 14.001 12.001 13.553 12.001 13.001V6.00098H9.50098C8.67299 6.00096 8.00098 5.32897 8.00098 4.50098V2.00098C7.99198 1.97699 7.98265 1.9527 7.97266 1.92871C7.89674 1.74704 7.78717 1.5812 7.64746 1.44238L7.20605 1.00098H8.58594ZM9 4.5C9 4.776 9.224 5 9.5 5H11.793L9 2.20703V4.5Z"/><path d="M4.5 0C4.63299 0 4.75952 0.0534683 4.85352 0.147461L6.85352 2.14746C6.90042 2.19336 6.93789 2.24775 6.96289 2.30859C6.98789 2.36959 7.00097 2.43498 7.00098 2.50098C7.00098 2.56698 6.98789 2.63236 6.96289 2.69336C6.93789 2.75323 6.90043 2.80956 6.85352 2.85547L4.85352 4.85547C4.75956 4.94917 4.63278 5.00195 4.5 5.00195C4.36722 5.00195 4.24044 4.94917 4.14648 4.85547C4.05248 4.76147 3.99902 4.63398 3.99902 4.50098C3.99903 4.36799 4.05249 4.24146 4.14648 4.14746L5.29297 3.00098H2.5C2.10201 3.00098 1.72045 3.15944 1.43945 3.44043C1.15846 3.72242 1.00001 4.10298 1 4.50098V5.50098C1 5.63398 0.947516 5.76147 0.853516 5.85547C0.759563 5.94817 0.632774 6.00098 0.5 6.00098C0.367225 6.00098 0.240437 5.94917 0.146484 5.85547C0.0534844 5.76147 0 5.63398 0 5.50098V4.50098C6.17892e-06 3.83799 0.263427 3.20239 0.732422 2.7334C1.20142 2.26441 1.83701 2.00098 2.5 2.00098H5.29297L4.14648 0.855469C4.05248 0.761469 3.99902 0.633977 3.99902 0.500977C3.99903 0.367985 4.05249 0.241455 4.14648 0.147461C4.24048 0.0534683 4.36701 0 4.5 0Z"/></svg>'
+
+      // A header action: the icon, the tooltip, and a short "done" flash instead of a toast.
+      function headerAction(title, icon) {
+        const btn = el('button', 'histbtn')
+        btn.type = 'button'
+        btn.title = title
+        btn.setAttribute('aria-label', title)
+        btn.innerHTML = icon
+        return btn
+      }
+
+      function flashAction(btn, note, title) {
+        btn.title = note
+        btn.classList.add('flash')
+        clearTimeout(btn.flashTimer)
+        btn.flashTimer = setTimeout(() => {
+          btn.classList.remove('flash')
+          btn.title = title
+        }, 1200)
+      }
+
+      // Orca opens the file in one of its own editor tabs; the panel never writes to disk.
+      async function openInEditor(entry) {
+        const workspace = state.data && state.data.workspace
+        if (!workspace || !workspace.workspaceId) return L.openNeedsWorkspace
+        try {
+          const answer = await api.plugin.request('diff.open', {
+            workspaceId: workspace.workspaceId,
+            root: entry.root,
+            path: entry.file.path
+          })
+          if (answer && answer.opened) return null
+          return answer && answer.error ? answer.error : L.openNeedsWorkspace
+        } catch (error) {
+          return error && error.message ? error.message : String(error)
+        }
+      }
+
+      function fileSection(entry, index, multi) {
+        const file = entry.file
+        const key = fileKey(entry)
+        const section = el('section', 'file')
+        section.id = 'file-' + index
+        section.dataset.key = key
+        const head = el('div', 'fhead')
+        head.title = L.collapseFile
+        head.setAttribute('role', 'button')
+        head.setAttribute('tabindex', '0')
+        head.setAttribute('aria-expanded', 'true')
+        head.onclick = () => toggleSection(section)
+        head.onkeydown = (event) => {
+          if (event.target !== head) return // a button inside the header keeps its own keys
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          toggleSection(section)
+        }
+        const chev = el('span', 'chev', '')
+        chev.innerHTML = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3.14598 5.85423L7.64598 10.3542C7.84098 10.5492 8.15798 10.5492 8.35298 10.3542L12.853 5.85423C13.048 5.65923 13.048 5.34223 12.853 5.14723C12.658 4.95223 12.341 4.95223 12.146 5.14723L7.99998 9.29323L3.85398 5.14723C3.65898 4.95223 3.34198 4.95223 3.14698 5.14723C2.95198 5.34223 2.95098 5.65923 3.14598 5.85423Z"/></svg>'
+        head.append(chev, el('span', 'badge st-' + file.status, file.status))
+        head.append(el('span', 'fpath', multi ? entry.repo + '/' + file.path : file.path))
+        if (file.oldPath) head.append(el('span', 'oldpath', L.renamedFrom + ' ' + file.oldPath))
+        const stat = el('span', 'fstat')
+        stat.append(el('span', 'coarse add-count', '+' + file.additions), el('span', 'coarse del-count', '−' + file.deletions), statBar(file.additions, file.deletions))
+        head.append(stat)
+        // GitLens's file history: the commits that touched this file, newest first.
+        const hist = el('button', 'histbtn')
+        hist.type = 'button'
+        hist.title = L.histTitle
+        hist.setAttribute('aria-label', L.histTitle)
+        hist.innerHTML =
+          '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.99909 3C10.7605 3 12.9991 5.23858 12.9991 8C12.9991 10.7614 10.7605 13 7.99909 13C5.39117 13 3.2491 11.003 3.0195 8.45512C2.99471 8.1801 2.75167 7.97723 2.47664 8.00202C2.20161 8.0268 1.99875 8.26985 2.02353 8.54488C2.29916 11.6035 4.86898 14 7.99909 14C11.3128 14 13.9991 11.3137 13.9991 8C13.9991 4.68629 11.3128 2 7.99909 2C6.20656 2 4.59815 2.78613 3.49909 4.03138V2.5C3.49909 2.22386 3.27524 2 2.99909 2C2.72295 2 2.49909 2.22386 2.49909 2.5V5.5C2.49909 5.77614 2.72295 6 2.99909 6H3.08812C3.09498 6.00014 3.10184 6.00014 3.10868 6H5.99909C6.27524 6 6.49909 5.77614 6.49909 5.5C6.49909 5.22386 6.27524 5 5.99909 5H3.99863C4.91128 3.78495 6.36382 3 7.99909 3ZM7.99909 5.5C7.99909 5.22386 7.77524 5 7.49909 5C7.22295 5 6.99909 5.22386 6.99909 5.5V8.5C6.99909 8.77614 7.22295 9 7.49909 9H9.49909C9.77524 9 9.99909 8.77614 9.99909 8.5C9.99909 8.22386 9.77524 8 9.49909 8H7.99909V5.5Z"/></svg>'
+        if (state.hist.has(key)) hist.classList.add('on')
+        hist.onclick = (event) => {
+          event.stopPropagation()
+          toggleHistory(entry, key, section, hist)
+        }
+        head.append(hist)
+        const label = multi ? entry.repo + '/' + file.path : file.path
+        const copyBtn = headerAction(L.copyPath, ICON_COPY)
+        copyBtn.onclick = async (event) => {
+          event.stopPropagation()
+          // The frame blocks clipboard writes; the worker's pbcopy route does not (0.17.3 lesson).
+          const answer = await api.plugin.request('diff.copy', { text: label })
+          const copied = answer.copied || (!answer.error && (await copyText(label)))
+          flashAction(copyBtn, copied ? L.copiedShort : L.copyBlocked, L.copyPath)
+        }
+        const openBtn = headerAction(L.openEditor, ICON_OPEN)
+        openBtn.onclick = async (event) => {
+          event.stopPropagation()
+          const note = await openInEditor(entry)
+          if (note) flashAction(openBtn, note, L.openEditor)
+        }
+        head.append(copyBtn, openBtn)
+        const seen = el('label', 'seenbox')
+        seen.title = L.viewedTitle
+        seen.onclick = (event) => event.stopPropagation()
+        const seenBox = document.createElement('input')
+        seenBox.type = 'checkbox'
+        seenBox.checked = isViewed(entry)
+        seenBox.onchange = () => setViewed(entry, seenBox.checked)
+        seen.append(seenBox, el('span', null, L.viewed))
+        head.append(seen)
+        if (isViewed(entry)) section.classList.add('seen')
+        section.append(head)
+        if (state.collapsed.has(key)) setCollapsed(section, true)
+        // A file the reader marked Viewed arrives folded; re-opening is one click on the
+        // dimmed header. A hand fold (either direction) always wins: the auto-fold applies
+        // only to files the reader never folded by hand.
+        else if (isViewed(entry) && !state.handFold.has(key)) setCollapsed(section, true)
+        const body = el('div', 'body')
+        const cached = state.loaded[key]
+        if (cached) fillBody(body, cached, key)
+        else body.textContent = L.loadingFile
+        section.append(body)
+        state.sections.set(key, section)
+        state.meta.set(key, { repo: entry.repo, root: entry.root, path: entry.file.path })
+        return section
+      }
+
+      function fillBody(body, answer, key) {
+        body.textContent = ''
+        if (answer.error) return body.append(el('div', 'note', answer.error))
+        body.append(diffTable(answer.file, key))
+        if (answer.truncated) body.append(el('div', 'note', L.truncated))
+      }
+
+      // Re-draws a file's section in whatever view it is in right now. A worktree answer that
+      // lands while the history view is open is only stored; overwriting the view would close it.
+      function rerender(key) {
+        const section = state.sections.get(key)
+        if (!section) return
+        const st = state.hist.get(key)
+        if (!st) {
+          const answer = state.loaded[key]
+          if (answer) fillBody(section.querySelector('.body'), answer, key)
+        } else if (st.commit) {
+          const answer = state.loaded[key + '\u0001c' + st.commit]
+          if (answer) drawCommit(key, section, st.commit, answer)
+        }
+        // a history list needs no re-render: it is layout- and words-insensitive
+        scheduleSearch()
+      }
+
+      // GitLens-style content search over the rendered rows: marks every match, Enter walks them.
+      // Marks live in the DOM, so any re-render re-applies them via scheduleSearch.
+      let searchTimer = 0
+      function scheduleSearch() {
+        clearTimeout(searchTimer)
+        searchTimer = setTimeout(applySearch, 60)
+      }
+
+      // Splits each text node around the matches that fall inside it, so a match spanning two
+      // Shiki tokens still marks. A cross-node match becomes one mark per node: two Enter stops
+      // for one visible match, which the counter also counts.
+      function wrapMatches(nodes, spans) {
+        for (const { node, start } of nodes) {
+          const end = start + node.nodeValue.length
+          const local = []
+          for (const [s, e] of spans) {
+            const a = Math.max(s, start)
+            const b = Math.min(e, end)
+            if (a < b) local.push([a - start, b - start])
+          }
+          if (!local.length) continue
+          const text = node.nodeValue
+          const frag = document.createDocumentFragment()
+          let pos = 0
+          for (const [a, b] of local) {
+            if (a > pos) frag.append(document.createTextNode(text.slice(pos, a)))
+            frag.append(el('mark', 'hit', text.slice(a, b)))
+            pos = b
+          }
+          if (pos < text.length) frag.append(document.createTextNode(text.slice(pos)))
+          node.parentNode.replaceChild(frag, node)
+        }
+      }
+
+      function clearHits() {
+        for (const mark of document.querySelectorAll('#diff mark.hit')) {
+          const parent = mark.parentNode
+          parent.replaceChild(document.createTextNode(mark.textContent), mark)
+          parent.normalize()
+        }
+      }
+
+      function applySearch() {
+        // A re-render destroyed the marks, but not the reader's place: remember the row.
+        const prevRow = state.hits[state.hitCur]?.closest('tr')
+        const prevAt = prevRow ? prevRow.dataset.key + '\u0001' + prevRow.dataset.row : ''
+        clearHits()
+        const q = state.search.trim().toLowerCase()
+        let count = 0
+        if (q) {
+          for (const pane of document.querySelectorAll('#diff td.code')) {
+            if (count >= 500) break
+            // One string per pane, so a match may cross the token spans highlighting cut.
+            const nodes = []
+            const parts = []
+            let total = 0
+            const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT)
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+              nodes.push({ node: n, start: total })
+              parts.push(n.nodeValue)
+              total += n.nodeValue.length
+            }
+            const low = parts.join('').toLowerCase()
+            const spans = []
+            let idx = low.indexOf(q)
+            while (idx >= 0 && count < 500) {
+              spans.push([idx, idx + q.length])
+              count++
+              idx = low.indexOf(q, idx + q.length)
+            }
+            if (spans.length) wrapMatches(nodes, spans)
+          }
+        }
+        state.hits = [...document.querySelectorAll('#diff mark.hit')]
+        // A match that crossed a token boundary became several marks, so the marks are the
+        // honest count of what Enter can stop on.
+        const total = state.hits.length
+        state.hitCur = -1
+        if (prevAt) {
+          const at = state.hits.findIndex((hit) => {
+            const tr = hit.closest('tr')
+            return tr && tr.dataset.key + '\u0001' + tr.dataset.row === prevAt
+          })
+          if (at >= 0) state.hitCur = at
+        }
+        state.hits.forEach((hit, i) => hit.classList.toggle('cur', i === state.hitCur))
+        const scount = $('scount')
+        scount.hidden = !q
+        scount.textContent = !q
+          ? ''
+          : count >= 500
+            ? '500+'
+            : total
+              ? state.hitCur >= 0 ? state.hitCur + 1 + '/' + total : '0/' + total
+              : L.searchNone
+      }
+
+      function gotoHit(step) {
+        const hits = state.hits
+        if (!hits.length) return
+        state.hitCur = (state.hitCur + step + hits.length) % hits.length
+        const hit = hits[state.hitCur]
+        for (const h of hits) h.classList.toggle('cur', h === hit)
+        // A jump into a folded file opens it, or the mark would scroll nowhere.
+        const section = hit.closest('section.file')
+        if (section?.classList.contains('collapsed')) setCollapsed(section, false, true)
+        hit.scrollIntoView({ block: 'center' })
+        $('scount').textContent = (state.hitCur + 1) + '/' + hits.length
+      }
+
+      async function loadFile(entry, key, index, token) {
+        const section = $('file-' + index)
+        if (!section) return
+        const body = section.querySelector('.body')
+        try {
+          const answer = await api.plugin.request('diff.file', {
+            gen: state.gen,
+            root: entry.root,
+            path: entry.file.path,
+            ...(state.ws ? {} : { ws: false })
+          })
+          if (token !== state.token) return
+          if (answer.stale) return load()
+          state.loaded[key] = answer
+          rerender(key)
+        } catch (error) {
+          if (token !== state.token) return
+          if (!state.hist.has(key)) body.textContent = L.fileErr + localize(error && error.message ? error.message : String(error))
+        }
+      }
+
+      // GitLens's file history: the commits that touched this file. The body swaps between
+      // the working diff and the history view; a commit's diff renders under a suffixed key
+      // so picks and anchors keep working without colliding with the worktree rows.
+      function toggleHistory(entry, key, section, btn) {
+        const body = section.querySelector('.body')
+        if (state.hist.has(key)) {
+          state.hist.delete(key)
+          btn.classList.remove('on')
+          // A pick made in a commit diff belongs to a view that is closing.
+          for (const hk of [...state.sel.keys()]) if (hk.startsWith(key + '\u0001')) state.sel.delete(hk)
+          const answer = state.loaded[key]
+          if (answer) fillBody(body, answer, key)
+          else {
+            // The worktree diff failed while the history view was open; queue it again,
+            // or the file would sit on its loading note until the next full render.
+            state.queue.push({ entry, index: Number(section.id.slice(5)), key })
+            pump()
+          }
+          return
+        }
+        state.hist.set(key, { entry, list: null, commit: null })
+        btn.classList.add('on')
+        openHistory(key, section)
+      }
+
+      async function openHistory(key, section) {
+        const st = state.hist.get(key)
+        const body = section.querySelector('.body')
+        if (!st || !body) return
+        body.textContent = ''
+        body.append(el('div', 'note', L.loadingFile))
+        try {
+          const res = await api.plugin.request('diff.history', {
+            gen: state.gen,
+            root: st.entry.root,
+            path: st.entry.file.path
+          })
+          if (!state.hist.has(key)) return
+          if (res.stale) return load()
+          st.list = res.error ? [] : res.commits || []
+          st.error = res.error
+        } catch (error) {
+          if (!state.hist.has(key)) return
+          st.list = []
+          st.error = error && error.message ? error.message : String(error)
+        }
+        // The blame tooltip can ask for one commit before the list ever opened.
+        if (st.commit) return openCommit(key, section, st.commit)
+        drawHistList(key, section)
+      }
+
+      // GitLens's blame -> commit: a click on the tooltip's hash opens that commit in the
+      // file's history view, opening the history machinery itself if it was closed.
+      function openBlameCommit(key, hash) {
+        const section = state.sections.get(key)
+        if (!section) return
+        if (state.hist.has(key)) return openCommit(key, section, hash)
+        const meta = state.meta.get(key)
+        if (!meta) return
+        state.hist.set(key, {
+          entry: { repo: meta.repo, root: meta.root, file: { path: meta.path } },
+          list: null,
+          commit: hash
+        })
+        const btn = section.querySelector('.histbtn')
+        if (btn) btn.classList.add('on')
+        openHistory(key, section) // loads the list, then lands on the commit
+      }
+
+      function drawHistList(key, section) {
+        const st = state.hist.get(key)
+        const body = section.querySelector('.body')
+        if (!st || !body) return
+        st.commit = null
+        body.textContent = ''
+        if (!st.list.length) return body.append(el('div', 'note', st.error ? localize(st.error) : L.histEmpty))
+        const list = el('div', 'histlist')
+        for (const c of st.list) {
+          const item = el('button', 'hitem')
+          item.type = 'button'
+          item.append(
+            el('span', 'hhash', c.h.slice(0, 7)),
+            el('span', 'hwho', c.a),
+            el('span', 'hwhen', L.rel(Math.max(0, (Date.now() / 1000 - c.t) | 0))),
+            el('span', 'hsum', c.s)
+          )
+          item.onclick = () => openCommit(key, section, c.h)
+          list.append(item)
+        }
+        body.append(list)
+        // The rows the search had marked are gone with the worktree view; say so honestly.
+        scheduleSearch()
+      }
+
+      async function openCommit(key, section, hash) {
+        const st = state.hist.get(key)
+        const body = section.querySelector('.body')
+        if (!st || !body) return
+        st.commit = hash
+        const hkey = key + '\u0001c' + hash
+        body.textContent = ''
+        let answer = state.loaded[hkey]
+        if (!answer) {
+          body.append(el('div', 'note', L.loadingFile))
+          try {
+            answer = await api.plugin.request('diff.commit', {
+              gen: state.gen,
+              root: st.entry.root,
+              path: st.entry.file.path,
+              hash
+            })
+            if (answer.stale) {
+              state.hist.delete(key)
+              return load()
+            }
+            state.loaded[hkey] = answer
+          } catch (error) {
+            state.hist.delete(key)
+            const btn = section.querySelector('.histbtn')
+            if (btn) btn.classList.remove('on')
+            return body.append(el('div', 'note', L.fileErr + localize(error && error.message ? error.message : String(error))))
+          }
+        }
+        if (state.hist.get(key)?.commit !== hash) return // closed or switched while loading
+        // Picks in a commit diff go to the chat the same way; the meta is the file's own plus
+        // the commit, so the block the agent gets names what it came from.
+        const base = state.meta.get(key)
+        state.meta.set(hkey, base ? { ...base, hash } : { path: st.entry.file.path, hash })
+        drawCommit(key, section, hash, answer)
+      }
+
+      function drawCommit(key, section, hash, answer) {
+        const body = section.querySelector('.body')
+        const hkey = key + '\u0001c' + hash
+        body.textContent = ''
+        const back = el('button', 'chip', '\u2190 ' + L.histBack)
+        back.type = 'button'
+        back.onclick = () => drawHistList(key, section)
+        const bar = el('div', 'histbar')
+        bar.append(back, el('span', 'hsum', answer.error ? localize(answer.error) : hash.slice(0, 7)))
+        body.append(bar)
+        if (!answer.error && answer.file) {
+          body.append(diffTable(answer.file, hkey))
+          if (answer.truncated) body.append(el('div', 'note', L.truncated))
+        }
+        // The search's marks died with the worktree rows it had marked.
+        scheduleSearch()
+      }
+
+      // GitLens's stashes: every stash of the chosen repositories, newest first. A stash's
+      // file opens as a two-sided diff against the stash's base, under a '\u0001'-suffixed
+      // key so picks, anchors, and blame stay honest about where the lines came from.
+      async function renderStashes(repos) {
+        const diffBox = $('diff')
+        const filesBox = $('files')
+        filesBox.hidden = true
+        $('treebtn').hidden = true
+        $('filter').hidden = true
+        $('fold-toggle').hidden = true
+        renderStatusChips(new Map())
+        $('summary-text').textContent = ''
+        const shown = repos.filter((r) => state.repo === 'all' || r.name === state.repo)
+        const box = el('div', 'stashes')
+        diffBox.append(box)
+        box.append(renderLoading(L.stashTitle, L.loadingFile))
+        const groups = await Promise.all(shown.map(async (repo) => {
+          const cacheKey = state.gen + '\u0000' + repo.path
+          let answer = state.stashCache.get(cacheKey)
+          if (!answer) {
+            try {
+              answer = await api.plugin.request('diff.stashes', { gen: state.gen, root: repo.path })
+              if (answer.stale) {
+                load()
+                return null
+              }
+              state.stashCache.set(cacheKey, answer)
+            } catch (error) {
+              answer = { error: error && error.message ? error.message : String(error) }
+            }
+          }
+          return { repo, answer }
+        }))
+        if (!state.stashView) return
+        box.textContent = ''
+        let total = 0
+        for (const { repo, answer } of groups) {
+          if (!answer) continue
+          if (answer.error) {
+            box.append(el('div', 'note', localize(answer.error)))
+            continue
+          }
+          const stashes = answer.stashes || []
+          total += stashes.length
+          for (const stash of stashes) {
+            const card = el('div', 'stash')
+            const bar = el('div', 'histbar')
+            if (shown.length > 1) bar.append(el('span', 'hwho', repo.name))
+            bar.append(
+              el('span', 'hsum', stash.message),
+              el('span', 'hwhen', L.rel(Math.max(0, (Date.now() / 1000 - stash.when) | 0)))
+            )
+            card.append(bar)
+            const list = el('div', 'histlist')
+            for (const file of stash.files) {
+              const item = el('button', 'hitem')
+              item.type = 'button'
+              item.append(
+                el('span', 'badge st-' + file.status, file.status),
+                el('span', 'hsum', file.path),
+                el('span', 'hwhen', '+' + file.additions + ' \u2212' + file.deletions)
+              )
+              item.onclick = () => openStashFile(repo, stash, file, card, list)
+              list.append(item)
+            }
+            card.append(list)
+            box.append(card)
+          }
+        }
+        if (!total) box.append(renderEmpty(L.stashNone, L.stashNoneDetail))
+        $('summary-text').textContent = ZH ? total + ' 个 Stash' : total + (total === 1 ? ' stash' : ' stashes')
+        scheduleSearch()
+      }
+
+      // A stash file's diff replaces its stash's file list until Back; the answers are cached
+      // under the suffixed key, so walking back and forth costs nothing.
+      async function openStashFile(repo, stash, file, card, list) {
+        list.hidden = true
+        const pane = el('div', 'stashtail')
+        card.append(pane)
+        const skey = repo.path + '\u0001s' + stash.ref + '\u0001' + file.path
+        let answer = state.loaded[skey]
+        pane.append(el('div', 'note', L.loadingFile))
+        try {
+          if (!answer) {
+            answer = await api.plugin.request('diff.stash', { gen: state.gen, root: repo.path, path: file.path, ref: stash.ref })
+            if (answer.stale) return load()
+            state.loaded[skey] = answer
+          }
+        } catch (error) {
+          pane.textContent = ''
+          pane.append(el('div', 'note', L.fileErr + localize(error && error.message ? error.message : String(error))))
+        }
+        pane.textContent = ''
+        const back = el('button', 'chip', '\u2190 ' + L.stashBack)
+        back.type = 'button'
+        back.onclick = () => {
+          pane.remove()
+          list.hidden = false
+          scheduleSearch()
+        }
+        const bar = el('div', 'histbar')
+        bar.append(back, el('span', 'hwho', stash.ref), el('span', 'hsum', file.path))
+        pane.append(bar)
+        if (answer.error) pane.append(el('div', 'note', localize(answer.error)))
+        else if (answer.file) {
+          state.meta.set(skey, { repo: repo.name, root: repo.path, path: file.path, stash: stash.ref })
+          pane.append(diffTable(answer.file, skey))
+          if (answer.truncated) pane.append(el('div', 'note', L.truncated))
+        }
+        scheduleSearch()
+      }
+
+      function pump() {
+        const token = state.token
+        // A search wants every file's rows, so it loads wider than the idle two-at-a-time.
+        const width = state.search.trim() ? 6 : 2
+        while (state.inflight < width && state.queue.length) {
+          const job = state.queue.shift()
+          state.inflight++
+          loadFile(job.entry, job.key, job.index, token).finally(() => {
+            // A reload already reset the counters; a stale job must not decrement the new ones.
+            if (token !== state.token) return
+            state.inflight--
+            pump()
+          })
+        }
+      }
+
+      function renderEmpty(title, detail) {
+        const box = el('div', 'empty')
+        box.append(el('b', null, title), el('span', null, detail))
+        return box
+      }
+
+      function renderLoading(title, detail) {
+        const box = el('div', 'empty loading')
+        const hero = el('span', 'hero')
+        hero.append(el('i'), el('i'), el('i'))
+        box.append(hero, el('b', null, title), el('span', null, detail))
+        return box
+      }
+
+      function render() {
+        const data = state.data
+        state.token++
+        state.queue = []
+        state.inflight = 0
+        state.sections = new Map()
+        // Rebuilt sections lose their history bodies; the views themselves are transient.
+        state.hist.clear()
+        $('wsname').textContent = data && data.workspace ? data.workspace.name : L.noWorkspace
+        const branch = data && data.workspace ? data.workspace.branch || '' : ''
+        $('branch-name').textContent = branch
+        $('branch').hidden = !branch
+        $('branch').title = branch ? (ZH ? '当前分支：' + branch : 'Current branch: ' + branch) : ''
+
+        const reposBox = $('repos')
+        const filesBox = $('files')
+        const diffBox = $('diff')
+        reposBox.textContent = ''
+        filesBox.textContent = ''
+        diffBox.textContent = ''
+        $('filter').hidden = true
+        $('fold-toggle').hidden = true
+        $('stashbtn').hidden = true
+
+        if (state.error) {
+          $('summary-text').textContent = ''
+          diffBox.append(renderEmpty(L.readFailed, localize(state.error)))
+          return
+        }
+        if (!data) {
+          $('summary-text').textContent = ''
+          if (state.pendingName) {
+            $('wsname').textContent = state.pendingName
+            diffBox.append(renderLoading(L.switching, L.readingIn(state.pendingName)))
+          } else {
+            diffBox.append(renderLoading(L.reading, L.readingDetail))
+          }
+          return
+        }
+        if (!data.workspace) {
+          $('summary-text').textContent = ''
+          diffBox.append(renderEmpty(L.noWorkspace, L.noWorkspaceDetail))
+          return
+        }
+
+        const repos = data.repos || []
+        if (repos.length > 1) {
+          for (const name of ['all', ...repos.map((r) => r.name)]) {
+            const chip = el('button', 'chip' + (state.repo === name ? ' on' : ''), name === 'all' ? L.allRepos : name)
+            chip.onclick = () => {
+              state.repo = name
+              render()
+            }
+            reposBox.append(chip)
+          }
+        } else {
+          state.repo = 'all'
+        }
+
+        $('stashbtn').hidden = false
+        if (state.stashView) return renderStashes(repos)
+
+        // A read file that changed since is not read any more; a stamp whose file left the diff goes.
+        const live = new Map(allFiles().map((entry) => [fileKey(entry), viewedStamp(entry)]))
+        let pruned = false
+        for (const [key, stamp] of state.viewed) {
+          if (live.get(key) !== stamp) {
+            state.viewed.delete(key)
+            pruned = true
+          }
+        }
+        if (pruned) saveViewed()
+        if (state.status && !allFiles().some((entry) => entry.file.status === state.status)) state.status = ''
+
+        const inRepo = allFiles().filter((entry) => state.repo === 'all' || entry.repo === state.repo)
+        const counts = new Map()
+        for (const entry of inRepo) counts.set(entry.file.status, (counts.get(entry.file.status) || 0) + 1)
+        // A status picked under another repository chip is not here: drop it, or the list
+        // would show "no match" with no chip left to clear the filter.
+        if (state.status && !counts.has(state.status)) state.status = ''
+        renderStatusChips(counts)
+        const query = state.query.trim().toLowerCase()
+        const kinded = state.status ? inRepo.filter((entry) => entry.file.status === state.status) : inRepo
+        const files = query ? kinded.filter((entry) => (entry.repo + '/' + entry.file.path).toLowerCase().includes(query)) : kinded
+        const multi = repos.length > 1
+        const adds = files.reduce((n, f) => n + f.file.additions, 0)
+        const dels = files.reduce((n, f) => n + f.file.deletions, 0)
+        const shown = files.length + (files.length === 1 ? L.oneFile : L.files)
+        const filtered = query || state.status
+        $('summary-text').textContent = (filtered ? shown + ' of ' + inRepo.length : shown) + ' · +' + adds + ' −' + dels
+
+        if (!repos.length) {
+          diffBox.append(renderEmpty(L.noRepo, L.noRepoDetail))
+          return
+        }
+        if (!inRepo.length) {
+          diffBox.append(renderEmpty(L.clean, L.cleanDetail))
+          return
+        }
+
+        $('filter').hidden = inRepo.length < 5
+        if (!files.length) {
+          diffBox.append(renderEmpty(L.noMatch, L.noMatchDetail))
+          return
+        }
+
+        $('fold-toggle').hidden = files.length < 2
+
+        // One file needs no table of contents: the section header already shows it.
+        filesBox.hidden = files.length < 2
+        $('treebtn').hidden = files.length < 2
+
+        const keys = new Set()
+        files.forEach((entry, index) => {
+          const key = fileKey(entry)
+          keys.add(key)
+          diffBox.append(fileSection(entry, index, multi))
+          if (!state.loaded[key]) state.queue.push({ entry, index, key })
+        })
+        renderList(files, multi)
+        // Files that left the diff must not stay in the collapsed set.
+        for (const key of state.collapsed) if (!keys.has(key)) state.collapsed.delete(key)
+        // Only now do the sections exist, so this is the first honest read of their state.
+        updateFoldToggle()
+        pump()
+        if (state.active != null) markActive(state.active)
+        scheduleSearch()
+      }
+
+      // One button per change kind present, with its count; clicking one narrows the list.
+      function renderStatusChips(counts) {
+        const box = $('statuschips')
+        box.textContent = ''
+        if (counts.size < 2) return
+        for (const status of [...counts.keys()].sort()) {
+          const chip = el('button', 'schip st-' + status + (state.status === status ? ' on' : ''), status + ' ' + counts.get(status))
+          chip.type = 'button'
+          chip.setAttribute('aria-pressed', String(state.status === status))
+          chip.onclick = () => {
+            state.status = state.status === status ? '' : status
+            render()
+          }
+          box.append(chip)
+        }
+      }
+
+      // The table of contents: a flat list by default, GitLens's folder tree when toggled.
+      function renderList(files, multi) {
+        state.listArgs = { files, multi }
+        const box = $('files')
+        box.textContent = ''
+        if (!state.tree) {
+          files.forEach((entry, index) => box.append(flatRow(entry, index, multi, 0, false)))
+        } else {
+          const roots = new Map()
+          files.forEach((entry, index) => {
+            const parts = (multi ? entry.repo + '/' + entry.file.path : entry.file.path).split('/')
+            const name = parts.pop()
+            let level = roots
+            let prefix = ''
+            for (const part of parts) {
+              prefix = prefix ? prefix + '/' + part : part
+              if (!level.has(part)) level.set(part, { dir: true, name: part, key: prefix, children: new Map() })
+              level = level.get(part).children
+            }
+            level.set(name, { file: true, entry, index })
+          })
+          const walk = (nodes, depth) => {
+            const dirs = [...nodes.values()].filter((n) => n.dir).sort((a, b) => a.name.localeCompare(b.name))
+            const leafs = [...nodes.values()].filter((n) => n.file).sort((a, b) => a.entry.file.path.localeCompare(b.entry.file.path))
+            for (const node of dirs) {
+              const closed = state.treeFold.has(node.key)
+              box.append(folderRow(node, depth, closed))
+              if (!closed) walk(node.children, depth + 1)
+            }
+            for (const node of leafs) box.append(flatRow(node.entry, node.index, multi, depth, true))
+          }
+          walk(roots, 0)
+        }
+        // The list is brand new: put the reader's place back on it.
+        if (state.active != null) markActive(state.active)
+      }
+      function leafCount(node) {
+        let n = 0
+        for (const child of node.children.values()) n += child.dir ? leafCount(child) : 1
+        return n
+      }
+
+      function folderIcon() {
+        const span = el('span', 'fic')
+        span.innerHTML = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 4.5V6H5.58579C5.71839 6 5.84557 5.94732 5.93934 5.85355L7.29289 4.5L5.93934 3.14645C5.84557 3.05268 5.71839 3 5.58579 3H3.5C2.67157 3 2 3.67157 2 4.5ZM1 4.5C1 3.11929 2.11929 2 3.5 2H5.58579C5.98361 2 6.36514 2.15804 6.64645 2.43934L8.20711 4H12.5C13.8807 4 15 5.11929 15 6.5V11.5C15 12.8807 13.8807 14 12.5 14H3.5C2.11929 14 1 12.8807 1 11.5V4.5ZM2 7V11.5C2 12.3284 2.67157 13 3.5 13H12.5C13.3284 13 14 12.3284 14 11.5V6.5C14 5.67157 13.3284 5 12.5 5H8.20711L6.64645 6.56066C6.36514 6.84197 5.98361 7 5.58579 7H2Z"/></svg>'
+        return span
+      }
+
+      function folderRow(node, depth, closed) {
+        const row = el('button', 'fgroup' + (closed ? ' closed' : ''))
+        row.type = 'button'
+        row.style.paddingLeft = 8 + depth * 14 + 'px'
+        row.setAttribute('aria-expanded', String(!closed))
+        const chev = el('span', 'chev')
+        chev.innerHTML = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3.14598 5.85423L7.64598 10.3542C7.84098 10.5492 8.15798 10.5492 8.35298 10.3542L12.853 5.85423C13.048 5.65923 13.048 5.34223 12.853 5.14723C12.658 4.95223 12.341 4.95223 12.146 5.14723L7.99998 9.29323L3.85398 5.14723C3.65898 4.95223 3.34198 4.95223 3.14698 5.14723C2.95198 5.34223 2.95098 5.65423 3.14598 5.85423Z"/></svg>'
+        row.append(chev, folderIcon(), el('span', 'gname', node.name), el('span', 'gcount', String(leafCount(node))))
+        row.onclick = () => {
+          if (closed) state.treeFold.delete(node.key)
+          else state.treeFold.add(node.key)
+          if (state.listArgs) renderList(state.listArgs.files, state.listArgs.multi)
+        }
+        return row
+      }
+
+      function flatRow(entry, index, multi, depth, tree) {
+        const row = el('button', 'frow')
+        row.dataset.index = String(index)
+        row.dataset.key = fileKey(entry)
+        if (isViewed(entry)) row.classList.add('seen')
+        if (depth) row.style.paddingLeft = 8 + depth * 14 + 'px'
+        row.title = multi ? entry.repo + '/' + entry.file.path : entry.file.path
+        const label = tree ? entry.file.path.split('/').pop() : multi ? entry.repo + '/' + entry.file.path : entry.file.path
+        row.append(
+          el('span', 'badge st-' + entry.file.status, entry.file.status),
+          el('span', 'label', label),
+          el('span', 'coarse add-count', '+' + entry.file.additions),
+          el('span', 'coarse del-count', '−' + entry.file.deletions)
+        )
+        row.onclick = () => {
+          const target = $('file-' + index)
+          if (!target) return
+          // A row for a folded file opens it: scrolling to a closed section shows no code.
+          if (target.classList.contains('collapsed')) setCollapsed(target, false, true)
+          target.scrollIntoView({ block: 'start' })
+          markActive(index)
+        }
+        return row
+      }
+
+      function markActive(index) {
+        state.active = index
+        document.querySelectorAll('.frow').forEach((row) => row.classList.toggle('on', Number(row.dataset.index) === index))
+      }
+
+      // Highlight the file the reader is actually looking at.
+      function updateActive() {
+        const keys = [...state.sections.keys()]
+        let active = null
+        for (let i = 0; i < keys.length; i++) {
+          const section = state.sections.get(keys[i])
+          if (!section.isConnected) continue
+          if (section.getBoundingClientRect().top - 48 <= 0) active = i
+        }
+        if (active == null && keys.length) active = 0
+        if (active !== state.active) markActive(active)
+      }
+
+      async function load() {
+        const seq = ++state.loadSeq
+        state.loading = true
+        $('refresh').classList.add('spin')
+        try {
+          const data = await api.plugin.request('diff.load')
+          // A workspace switch started a newer load; its answer wins.
+          if (seq !== state.loadSeq) return
+          state.data = data
+          state.pendingName = ''
+          state.gen = data.gen || 0
+          state.stashCache.clear()
+          state.error = data && data.error ? data.error : null
+        } catch (error) {
+          if (seq !== state.loadSeq) return
+          state.data = null
+          state.error = error && error.message ? error.message : String(error)
+        }
+        state.loading = false
+        $('refresh').classList.remove('spin')
+        // A watcher push often lands a snapshot identical to the one on screen (an unrelated
+        // save, or a change that the repo filter hides). Re-rendering for it would throw away
+        // expanded context, picks and scroll position for nothing.
+        const stamp = JSON.stringify(state.data)
+        if (stamp === state.stamp) return
+        state.stamp = stamp
+        // A reload can move or drop any row, so the picks and the rows on screen cannot outlive it.
+        state.sel.clear()
+        state.anchor = null
+        state.loaded = {}
+        state.rows.clear()
+        state.hist.clear()
+        // The picks died with the rows: the bar must not outlive the selection it counts.
+        // A fresh snapshot is also the moment a no-terminal verdict can be stale: the chat
+        // the focus moved to may have a terminal agent to type into after all.
+        state.noTerminal = false
+        syncSel('')
+        const scroll = document.scrollingElement ? document.scrollingElement.scrollTop : 0
+        render()
+        if (document.scrollingElement) document.scrollingElement.scrollTop = scroll
+      }
+
+      // Wide lines now wrap, so the per-side scroll sync is gone with the scrollbars.
+
+      if (state.ws) $('wsbtn').classList.add('on')
+      if (state.words) $('wordsbtn').classList.add('on')
+      $('refresh').onclick = () => load()
+      $('wordsbtn').onclick = () => {
+        state.words = !state.words
+        localStorage.setItem('wd-words', state.words ? '1' : '0')
+        $('wordsbtn').classList.toggle('on', state.words)
+        for (const key of Object.keys(state.loaded)) rerender(key)
+      }
+      $('wsbtn').onclick = async () => {
+        state.ws = !state.ws
+        localStorage.setItem('wd-ws', state.ws ? '1' : '0')
+        $('wsbtn').classList.toggle('on', state.ws)
+        // Rows move under a different whitespace rule; picks cannot survive it.
+        state.sel.clear()
+        state.anchor = null
+        syncSel('')
+        // Re-read only what is on screen; the file list itself is whitespace-insensitive.
+        for (const key of Object.keys(state.loaded)) {
+          // A commit or stash view is keyed by suffix; its rows are not the worktree's, so
+          // a whitespace toggle must not overwrite them with worktree answers.
+          if (key.includes('\u0001')) continue
+          const section = state.sections.get(key)
+          const body = section ? section.querySelector('.body') : null
+          if (!body) {
+            // The filter hid this file: its cached rows parse under the old whitespace rule.
+            // Drop them, so render() queues a fresh fetch when the file comes back in sight.
+            delete state.loaded[key]
+            continue
+          }
+          const meta = state.meta.get(key)
+          try {
+            const answer = await api.plugin.request('diff.file', {
+              gen: state.gen,
+              root: meta.root,
+              path: meta.path,
+              ...(state.ws ? {} : { ws: false })
+            })
+            if (answer.stale) return load()
+            state.loaded[key] = answer
+            rerender(key)
+          } catch {
+            // leave the previous rows
+          }
+        }
+      }
+
+      function setSplit(split) {
+        state.split = split
+        $('mode-split').classList.toggle('on', split)
+        $('mode-inline').classList.toggle('on', !split)
+        $('mode-split').setAttribute('aria-pressed', String(split))
+        $('mode-inline').setAttribute('aria-pressed', String(!split))
+        $('swap').hidden = !split
+        for (const key of Object.keys(state.loaded)) rerender(key)
+        updateActive()
+      }
+
+      // GitLens's blame hover: hold the pointer over a row, see who last touched the line.
+      // Delegated on #diff so re-renders need no rewiring; the worker caches per line.
+      const blameBox = $('blame')
+      let blameTimer = 0
+      let blamePend = null
+      function hideBlame() {
+        clearTimeout(blameTimer)
+        blamePend = null
+        blameBox.hidden = true
+      }
+      // One pending hover per row *and* side: crossing a split row re-anchors the tooltip.
+      function showBlame(pend, tr, key, row, side) {
+        if (key.includes('\u0001')) return // a commit-diff row's numbers are not the worktree's
+        const line = (side === 'old' ? row.left ?? row.right : row.right ?? row.left)?.n
+        const meta = state.meta.get(key)
+        if (!line || !meta) return
+        api.plugin
+          .request('diff.blame', { gen: state.gen, root: meta.root, path: meta.path, side, line })
+          .then((info) => {
+            if (blamePend !== pend || info.error || info.stale || !info.author) return
+            blameBox.textContent = ''
+            const rel = info.when ? ' \u00b7 ' + L.rel(Math.max(0, (Date.now() / 1000 - info.when) | 0)) : ''
+            blameBox.append(el('b', null, (info.uncommitted ? L.uncommitted : info.author) + rel))
+            if (info.summary) blameBox.append(el('span', 'summary', info.summary))
+            if (info.hash && !info.uncommitted) {
+              const code = el('code', null, info.hash)
+              code.title = L.blameOpen
+              code.onclick = () => {
+                hideBlame()
+                openBlameCommit(key, info.hash)
+              }
+              blameBox.append(code)
+            }
+            blameBox.hidden = false
+            // Under the hovered cell, not always at the row's left edge: in split view a
+            // right-column hover keeps its tooltip on the right. Flips above when no room.
+            const cell = state.split
+              ? tr.cells[Number(side === 'old' ? tr.dataset.oldCell : tr.dataset.newCell)] || tr
+              : tr.cells[tr.cells.length - 1] || tr
+            const rect = cell.getBoundingClientRect()
+            const w = blameBox.offsetWidth
+            const h = blameBox.offsetHeight
+            const left = Math.max(8, Math.min(rect.left, window.innerWidth - w - 8))
+            const below = rect.bottom + h + 8 <= window.innerHeight
+            blameBox.style.left = left + 'px'
+            blameBox.style.top = (below ? rect.bottom + 4 : Math.max(8, rect.top - h - 4)) + 'px'
+          })
+          .catch(() => {})
+      }
+      $('diff').addEventListener('mouseover', (event) => {
+        const tr = event.target.closest('tr[data-row]')
+        const row = tr ? state.rows.get(tr.dataset.key)?.get(tr.dataset.row) : null
+        const cls = event.target.closest('td')?.className || ''
+        const side = row ? (/\bright\b|\badd\b/.test(cls) ? 'new' : /\bleft\b|\bdel\b/.test(cls) ? 'old' : row.right ? 'new' : 'old') : ''
+        const pend = row ? tr.dataset.key + '\u0000' + tr.dataset.row + '\u0000' + side : ''
+        // Same row and side: leave the visible tooltip alone (no flicker on every child node).
+        if (blamePend === pend && pend) return
+        clearTimeout(blameTimer)
+        blameBox.hidden = true
+        blamePend = pend
+        if (pend) blameTimer = setTimeout(() => showBlame(pend, tr, tr.dataset.key, row, side), 350)
+      })
+      $('diff').addEventListener('mouseout', (event) => {
+        const tr = event.target.closest('tr[data-row]')
+        if (!tr) return
+        // Crossing cells inside the row (or onto the tooltip) is not leaving the row.
+        if (tr.contains(event.relatedTarget) || blameBox.contains(event.relatedTarget)) return
+        hideBlame()
+      })
+      blameBox.addEventListener('mouseleave', hideBlame)
+      document.addEventListener('scroll', hideBlame, true)
+
+      function selectedCount() {
+        let total = 0
+        for (const ids of state.sel.values()) total += ids.size
+        return total
+      }
+
+      function syncSel(note) {
+        for (const tr of document.querySelectorAll('tr[data-row]')) {
+          tr.classList.toggle('sel', picked(tr.dataset.key).has(tr.dataset.row))
+        }
+        const count = selectedCount()
+        $('selbar').hidden = count === 0
+        // In a chat without a terminal the add-to-chat button only copies; the drag handle
+        // and the copy button cover that, so the prefetch hides it (sticky for the session).
+        $('sel-chat').hidden = state.noTerminal
+        $('selcount').textContent = count + (count === 1 ? L.line : L.lines)
+        // A transient note wins; with none, the bar explains the pick gesture.
+        $('selnote').textContent = note || L.pickHint
+        // Dragstart cannot await the worker, so the block is prefetched once the picks settle.
+        if (state.blockTimer) clearTimeout(state.blockTimer)
+        state.selBlock = ''
+        if (count > 0) {
+          state.blockTimer = setTimeout(async () => {
+            try {
+              const answer = await ask({ draft: true })
+              if (!answer.error && answer.text) state.selBlock = answer.text
+              if (answer.canType === false) {
+                state.noTerminal = true
+                $('sel-chat').hidden = true
+              }
+            } catch {
+              /* The drag handle then falls back to the rows in the document. */
+            }
+          }, 250)
+        }
+      }
+
+      function rowIdsFor(key) {
+        return [...document.querySelectorAll('tr[data-row]')].filter((tr) => tr.dataset.key === key).map((tr) => tr.dataset.row)
+      }
+
+      function toggleRow(key, id) {
+        const ids = picked(key)
+        if (ids.has(id)) {
+          ids.delete(id)
+          state.anchor = null
+        } else {
+          ids.add(id)
+          state.anchor = { key, id }
+        }
+        syncSel('')
+      }
+
+      // Picking needs Cmd (macOS) or Ctrl (Windows/Linux) held: press on a row, sweep
+      // across rows, release. Without the key the press belongs to the browser, so code
+      // can be selected and copied as usual.
+      $('diff').addEventListener('mousedown', (event) => {
+        if (event.button !== 0 || !(event.metaKey || event.ctrlKey)) return
+        const tr = event.target.closest('tr[data-row]')
+        if (!tr) return
+        event.preventDefault()
+        state.swept = false
+        state.drag = { key: tr.dataset.key, anchor: tr.dataset.row, last: [] }
+      })
+      $('diff').addEventListener('mouseover', (event) => {
+        if (!state.drag) return
+        const tr = event.target.closest('tr[data-row]')
+        if (!tr || tr.dataset.key !== state.drag.key) return
+        const ids = rowIdsFor(state.drag.key)
+        const from = ids.indexOf(state.drag.anchor)
+        const to = ids.indexOf(tr.dataset.row)
+        if (from < 0 || to < 0) return
+        const range = ids.slice(Math.min(from, to), Math.max(from, to) + 1)
+        const pick = picked(state.drag.key)
+        for (const id of state.drag.last) if (!range.includes(id)) pick.delete(id)
+        for (const id of range) pick.add(id)
+        state.drag.last = range
+        state.swept = range.length > 1
+        syncSel('')
+      })
+      window.addEventListener('mouseup', () => {
+        const drag = state.drag
+        state.drag = null
+        if (drag && drag.last.length) state.anchor = { key: drag.key, id: drag.anchor }
+      })
+      $('diff').addEventListener('click', (event) => {
+        const tr = event.target.closest('tr[data-row]')
+        if (!tr) return
+        // A sweep just ended on this row; the mouseup path already owns the selection.
+        if (state.swept) {
+          state.swept = false
+          return
+        }
+        if (!(event.metaKey || event.ctrlKey)) return
+        toggleRow(tr.dataset.key, tr.dataset.row)
+      })
+
+      function selectionFiles() {
+        const files = []
+        for (const [key, ids] of state.sel) {
+          if (!ids.size) continue
+          const rows = state.rows.get(key) || new Map()
+          const meta = state.meta.get(key) || { path: key }
+          files.push({
+            repo: meta.repo,
+            path: meta.path,
+            ...(meta.hash ? { hash: meta.hash } : {}),
+            rows: [...rows.entries()].filter(([id]) => ids.has(id)).map(([, row]) => row)
+          })
+        }
+        return files
+      }
+
+      async function copyText(text) {
+        try {
+          await navigator.clipboard.writeText(text)
+          return true
+        } catch (error) {
+          // Orca's frames often refuse clipboard writes; the deprecated path sometimes still works.
+          try {
+            const box = document.createElement('textarea')
+            box.value = text
+            box.style.cssText = 'position:fixed;left:-9999px;top:0'
+            document.body.appendChild(box)
+            box.select()
+            const done = document.execCommand('copy')
+            box.remove()
+            return done
+          } catch (fallbackError) {
+            return false
+          }
+        }
+      }
+
+      function ask(extra) {
+        return api.plugin.request('diff.selection', { files: selectionFiles(), ...(extra || {}) })
+      }
+
+      $('sel-chat').onclick = async () => {
+        const answer = await ask()
+        if (answer.sent) return syncSel(L.pasted(answer.agent))
+        // A stale pick or a block too big: say why instead of pretending something was copied.
+        if (answer.error) return syncSel(localize(answer.error))
+        // Chats without a terminal cannot be typed into; the worker put the block on the
+        // system clipboard (pbcopy), so it is one paste away from the chat input.
+        if (answer.copied) return syncSel(L.noTerminal)
+        const copied = await copyText(answer.text || '')
+        syncSel(copied ? L.copied : L.copyBlocked)
+      }
+
+      $('sel-copy').onclick = async () => {
+        const answer = await ask({ copy: true })
+        if (answer.copied) return syncSel(L.copiedShort)
+        if (answer.error) return syncSel(localize(answer.error))
+        const copied = await copyText(answer.text || '')
+        syncSel(copied ? L.copiedShort : L.copyBlocked)
+      }
+
+      // The picks are already in the document: a plain-lines stand-in for the moment the
+      // worker's formatted block has not arrived yet (or could not be fetched).
+      function fallbackBlock() {
+        const lines = []
+        for (const tr of document.querySelectorAll('tr.sel')) {
+          const rows = state.rows.get(tr.dataset.key)
+          const row = rows && rows.get(tr.dataset.row)
+          if (row) lines.push(row.right?.text ?? row.left?.text ?? '')
+        }
+        return lines.join('\n')
+      }
+
+      $('sel-drag').addEventListener('dragstart', (event) => {
+        const text = state.selBlock || fallbackBlock()
+        if (!text.trim()) {
+          event.preventDefault()
+          return
+        }
+        event.dataTransfer.setData('text/plain', text)
+        event.dataTransfer.effectAllowed = 'copy'
+      })
+      $('sel-drag').addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        $('sel-chat').click()
+      })
+
+      $('sel-clear').onclick = () => {
+        state.sel.clear()
+        state.anchor = null
+        syncSel('')
+      }
+
+      document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || !selectedCount()) return
+        state.sel.clear()
+        state.anchor = null
+        syncSel('')
+      })
+
+      setSplit(state.split)
+      $('mode-split').onclick = () => setSplit(true)
+      $('mode-inline').onclick = () => setSplit(false)
+      // Swapping is the one bit of split layout worth remembering across reloads.
+      $('swap').onclick = () => {
+        state.swap = !state.swap
+        localStorage.setItem('wd-swap', state.swap ? '1' : '0')
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          render()
+          return
+        }
+        // The columns trade places toward the side the new code lands on.
+        const box = $('diff')
+        box.style.setProperty('--wd-dx', state.swap ? '-16px' : '16px')
+        box.classList.add('wd-out')
+        setTimeout(() => {
+          render()
+          box.classList.remove('wd-out')
+          box.classList.add('wd-in')
+          setTimeout(() => box.classList.remove('wd-in'), 200)
+        }, 130)
+      }
+
+      function updateFoldToggle() {
+        const any = [...document.querySelectorAll('section.file')].some((s) => !s.classList.contains('collapsed'))
+        const btn = $('fold-toggle')
+        // One button, both directions: the icon shows what it will do next, so the state it
+        // reflects is the DOM's own, not a guess made before the first render.
+        btn.setAttribute('aria-label', any ? L.collapse : L.expand)
+        btn.title = any ? L.collapse : L.expand
+        btn.querySelector('.i-collapse').style.display = any ? '' : 'none'
+        btn.querySelector('.i-expand').style.display = any ? 'none' : ''
+      }
+
+      $('fold-toggle').onclick = () => {
+        const any = [...document.querySelectorAll('section.file')].some((s) => !s.classList.contains('collapsed'))
+        for (const section of document.querySelectorAll('section.file')) setCollapsed(section, any, true)
+        updateFoldToggle()
+      }
+
+      // GitLens's Switch Between Changes: jump to the first changed row of each hunk,
+      // across every loaded file, wrapping at the ends like VS Code's F7 does.
+      function changeAnchors() {
+        const out = []
+        let group = ''
+        for (const tr of document.querySelectorAll('#diff tr[data-row]')) {
+          // A hunk opens with context rows (git's -U3): the anchor is its first
+          // changed row, not its first row.
+          if (!tr.querySelector('td.code.add, td.code.del')) continue
+          const id = tr.dataset.key + '|' + tr.dataset.hunk
+          if (id === group) continue
+          group = id
+          out.push(tr)
+        }
+        return out
+      }
+
+      function gotoChange(step) {
+        const anchors = changeAnchors()
+        if (!anchors.length) return
+        const at = anchors.indexOf(state.navEl)
+        const target =
+          at < 0
+            ? anchors[step > 0 ? 0 : anchors.length - 1]
+            : anchors[(at + step + anchors.length) % anchors.length]
+        // A jump into a folded file opens it, or the row would scroll nowhere.
+        const section = target.closest('section.file')
+        if (section?.classList.contains('collapsed')) setCollapsed(section, false, true)
+        target.scrollIntoView({ block: 'center' })
+        target.classList.remove('navflash')
+        void target.offsetWidth
+        target.classList.add('navflash')
+        state.navEl = target
+      }
+
+      $('prevChange').onclick = () => gotoChange(-1)
+      $('nextChange').onclick = () => gotoChange(1)
+
+      // The content search: one box, Enter/Shift+Enter walk the matches, Esc clears then closes.
+      $('sbtn').onclick = () => {
+        const open = $('sinput').hidden
+        $('sinput').hidden = !open
+        $('scount').hidden = !open || !state.search.trim()
+        $('sbtn').classList.toggle('on', open)
+        if (open) $('sinput').focus()
+      }
+      let sTimer = null
+      $('sinput').addEventListener('input', (event) => {
+        const value = event.target.value
+        clearTimeout(sTimer)
+        sTimer = setTimeout(() => {
+          state.search = value
+          applySearch()
+          // Matches only exist in rows that are on screen, so a search fills the diff faster.
+          pump()
+        }, 180)
+      })
+      // Cmd/Ctrl+F is the panel's own search: the page has no useful browser find.
+      document.addEventListener('keydown', (event) => {
+        if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== 'f') return
+        event.preventDefault()
+        if ($('sinput').hidden) $('sbtn').onclick()
+        $('sinput').focus()
+        $('sinput').select()
+      })
+      $('sinput').addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          gotoHit(event.shiftKey ? -1 : 1)
+        } else if (event.key === 'Escape') {
+          event.stopPropagation()
+          if (state.search.trim()) {
+            $('sinput').value = ''
+            state.search = ''
+            applySearch()
+          } else {
+            $('sinput').hidden = true
+            $('scount').hidden = true
+            $('sbtn').classList.remove('on')
+            $('sbtn').focus()
+          }
+        }
+      })
+
+      // The stash view toggle: a whole-panel re-render, like a repo chip click.
+      if (state.stashView) $('stashbtn').classList.add('on')
+      $('stashbtn').onclick = () => {
+        state.stashView = !state.stashView
+        $('stashbtn').classList.toggle('on', state.stashView)
+        render()
+      }
+
+      // The grouped file list toggle: re-renders the table of contents only.
+      if (state.tree) $('treebtn').classList.add('on')
+      $('treebtn').onclick = () => {
+        state.tree = !state.tree
+        localStorage.setItem('wd-tree', state.tree ? '1' : '0')
+        $('treebtn').classList.toggle('on', state.tree)
+        if (state.listArgs) renderList(state.listArgs.files, state.listArgs.multi)
+      }
+
+      let filterTimer = null
+      $('filter').addEventListener('input', (event) => {
+        const value = event.target.value
+        clearTimeout(filterTimer)
+        filterTimer = setTimeout(() => {
+          state.query = value
+          state.active = null
+          render()
+        }, 160)
+      })
+      // Escape clears the filter and gives the panel back its scrolling.
+      $('filter').addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || !$('filter').value) return
+        event.stopPropagation()
+        $('filter').value = ''
+        state.query = ''
+        state.active = null
+        render()
+      })
+
+      let activeTick = null
+      document.addEventListener(
+        'scroll',
+        () => {
+          if (activeTick) return
+          activeTick = requestAnimationFrame(() => {
+            activeTick = null
+            updateActive()
+          })
+        },
+        true
+      )
+
+      let pending = null
+      api.on('workspace.changed', (payload) => {
+        const ctx = payload && payload.context
+        const seen = ctx ? ctx.workspaceId || ctx.displayName : null
+        const loaded =
+          state.data && state.data.workspace ? state.data.workspace.workspaceId || state.data.workspace.name : null
+        clearTimeout(pending)
+        if (seen && loaded && seen !== loaded) {
+          // The focus moved to another workspace: drop the old diff at once instead of
+          // leaving the previous workspace's rows on screen while the new one loads.
+          state.data = null
+          state.error = null
+          state.pendingName = ctx.displayName || seen
+          state.noTerminal = false
+          state.sel.clear()
+          state.anchor = null
+          state.repo = 'all'
+          render()
+          load()
+          return
+        }
+        pending = setTimeout(load, 400)
+      })
+      // The worker watches the repositories, so a session that writes a file updates the panel.
+      let pushed = null
+      api.on('diff.changed', () => {
+        // Reading a diff must not fight a running agent; reload once the panel is in sight.
+        if (document.hidden) {
+          state.dirty = true
+          return
+        }
+        clearTimeout(pushed)
+        pushed = setTimeout(load, 250)
+      })
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && state.dirty) {
+          state.dirty = false
+          load()
+        }
+      })
+      // Orca already sets the class and the --orca-* variables; keep them in step either way.
+      api.on('theme', (payload) => {
+        const dark = Boolean(payload && payload.colorScheme === 'dark')
+        document.documentElement.classList.toggle('dark', dark)
+      })
+
+      // First paint shows the loading hero; waiting for the first answer leaves a blank panel.
+      render()
+      load()
+    </script>
+  </body>
+</html>

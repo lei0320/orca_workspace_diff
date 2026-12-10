@@ -1,0 +1,125 @@
+# Workspace Diff
+
+An [Orca](https://github.com/orca-app/orca) plugin: a right-sidebar panel that shows the uncommitted changes of **every git repository in the focused workspace** as a GitHub-style diff — side-by-side or inline, kept live while your agents edit files.
+
+![Split view, light theme](docs/screenshots/split-light.png)
+
+![Split view, dark theme](docs/screenshots/split-dark.png)
+
+## Why
+
+An Orca workspace is often several repositories at once (services, apps, a vendored library), and an agent session touches files across them. Orca's own review panes follow one repository at a time. This panel walks the whole workspace, groups changes per repository, and shows them in the diff reading layout people already know from GitHub — with the GitLens conveniences that make a long diff reviewable (blame, history, stashes, expand-context).
+
+## Features
+
+**Diff view**
+
+- **Split or inline.** Two columns (before / after) with a `⇄` swap, or one line per change. Split is the default when the sidebar is wide enough; long lines wrap instead of scrolling sideways.
+- **Word-level highlights** inside a changed line pair (GitHub's darker marks), toggleable, computed in the worker so switching views costs no refetch.
+- **Expandable context.** Every gap between hunks carries a band that reveals 40 more lines per click (16 more levels), or the rest of the gap with Shift-click. The tail band reaches the end of the file.
+- **Ignore whitespace.** Re-runs `git diff -w` per file.
+- **Syntax highlighting** for ~30 languages via Shiki (the engine behind VS Code), tokens carrying both light and dark colors so a theme flip is one CSS variable.
+- **Stay live.** Each repository is watched (`fs.watch`, 400 ms debounce); a session that writes or commits updates an open panel within a second, without losing the scroll position.
+- **Jump between changes.** `↑`/`↓` walk every hunk of every loaded file, unfold the file they land in, flash the row, and wrap at the ends like VS Code's F7.
+
+**Navigation and review**
+
+- **Multi-repository.** Filter chips per repository, named by their path inside the workspace (`services/api` vs `apps/api`), `A`/`M`/`D`/`R` badges per file, per-file `+N −N` and a five-block diffstat.
+- **Folder tree** with a per-status filter, plus a plain file list when you prefer it.
+- **Viewed marks** (GitHub's checkbox) that auto-fold the file, survive a refresh, and clear themselves when the file changes again.
+- **Content search** with a match counter and next/previous jumps, working in both layouts.
+- **Per-line blame hover**, anchored under the side you point at, with the commit hash as a link into the file's history.
+- **File history** — the commits that touched the file, each one viewable as a diff.
+- **Stash list** (GitLens style) with per-file diffs out of the stash.
+
+**Handing code to an agent**
+
+- Pick rows (⌘/Ctrl-click or sweep), then **Add to chat**, **Copy**, or **drag the grip** into the composer: the selection becomes a fenced ```` ```diff ```` block naming the file (and the commit, when it came from a history view).
+- Terminal-backed agents get the block typed into their terminal (never submitted); chats without a terminal, and frames where the clipboard is blocked, go through the worker to the system clipboard and say so.
+
+**Housekeeping**
+
+- Light and dark themes follow Orca's, and every panel string follows Orca's UI language (English / Chinese). Worker errors travel as codes, so they localize too.
+- No runtime npm dependencies: Shiki and jsdiff are vendored (see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)).
+
+## Requirements
+
+- Orca `>= 1.4.248` (the version that ships plugin API 1).
+- `git` on the host, and the workspace on local disk (remote workspaces are reported, not browsed).
+
+## Install
+
+From GitHub — Orca prints an approval fingerprint listing what the plugin would be granted; re-run with it to accept:
+
+```bash
+orca plugin install lei0320/orca_workspace_diff --ref v0.18.9
+orca plugin install lei0320/orca_workspace_diff --approve <fingerprint>
+```
+
+From a local clone, as a development plugin that reloads on edit:
+
+```bash
+git clone https://github.com/lei0320/orca_workspace_diff.git
+cd orca_workspace_diff
+orca plugin dev load .
+```
+
+Then open it from Orca's right sidebar → **工作区 Diff** (the sidebar label comes from the manifest and is a fixed string; the panel body follows your Orca language).
+
+## Permissions
+
+The plugin runs as a `trusted-worker`: its own Node.js process on the Orca host, with the git and filesystem access your user account already has. It declares:
+
+| Capability | Why |
+| --- | --- |
+| `workspace:read` | Find the focused workspace, walk it for repositories, watch files |
+| `agent:read` | Know which chat is focused, and whether it has a terminal to type into |
+| `terminal:send` | Type a selected block into an agent terminal (never submits it) |
+| `workspace:write` | Open a file in Orca's editor, resolve workspace paths |
+
+It never writes to your repositories: every git call is read-only (`diff`, `show`, `log`, `blame`, `stash show`, `status`, `ls-files`).
+
+## How it works
+
+```
+src/worker.ts     trusted-worker: runs git, walks the workspace, watches files,
+                  parses diffs, highlights lines, answers panel requests
+src/diff.ts       pure unified-diff -> split-row parser (no I/O, no DOM)
+src/highlight.ts  Shiki setup: one highlighter, both themes, per-line tokens
+src/panel.html    the whole UI: one file, no build step, no framework
+src/vendor/       shiki.js, jsdiff.cjs, their type shims
+```
+
+- One answer may not exceed 1 MiB, so the panel loads a file's diff only when you open it (`diff.file`), and every answer is bounded; very large files come back with a truncation note.
+- Rows are shaped for the two-column view by `src/diff.ts`: a change block pairs removed and added lines index by index, context lines duplicate to both sides, and only paired lines get word marks.
+- The panel keeps per-file rows in a cache keyed by file plus options (whitespace), so folding, searching, and layout switches never re-ask git.
+
+## Development
+
+```bash
+npm install
+orca plugin types .     # writes .orca/types, which tsconfig.json extends
+npm run typecheck       # tsc --noEmit
+npm run test            # orca plugin test . — runs diff.test.ts + worker.test.ts
+orca plugin dev load .  # load into Orca as a development plugin
+orca plugin dev reload . --approve   # after editing
+orca plugin shot . --panel workspace-diff --theme dark --out /tmp/shot.png
+```
+
+`orca plugin test` is unsandboxed and trusted — it runs this plugin's own tests, including an end-to-end pass that shells out to real `git` against throwaway repositories (multi-repo workspaces, untracked files, unborn HEAD, renames, non-ASCII paths, stashes, whitespace options, blame, history, selections). There is no CI: the tests need Orca's CLI on the machine.
+
+Some notes that save time:
+
+- `orca plugin validate .` fails while `node_modules/` exists inside the plugin folder (a symlink in `node_modules/.bin` trips the "no symlinks in plugin content" check). It passes on a clean clone, which is what Orca installs.
+- `diff.blame`, `diff.stashes` and friends are called from the panel; `orca plugin dev request . diff.load` prints a real snapshot for debugging.
+
+## Known limits
+
+- The panel shows uncommitted work (working tree + index vs `HEAD`, plus untracked files). It is not a branch or commit-range diff.
+- Remote workspaces are detected and reported, not browsed.
+- Binary files and mode-only changes say so instead of showing a diff; merge commits have no single two-column diff and show a note.
+- The diff is a viewer: no staging, no committing, no editing.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Bundled third-party code and assets: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

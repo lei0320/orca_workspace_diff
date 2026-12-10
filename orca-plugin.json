@@ -1,0 +1,38 @@
+{
+  "manifestVersion": 2,
+  "id": "workspace-diff",
+  "name": "Workspace Diff",
+  "version": "0.18.9",
+  "description": "Uncommitted changes of every repository in the workspace as a GitHub-style split diff, kept live: word-level highlights (toggleable), per-gap expandable context, a whitespace toggle, per-line blame hover anchored under the hovered side, content search, a folder tree with a per-status filter, GitHub's Viewed marks with auto-fold, copy path / open in editor, per-file commit history, and a GitLens-style stash list.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "workspace-diff",
+        "title": "工作区 Diff",
+        "icon": "code",
+        "entry": "src/panel.html",
+        "ui": "html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ]
+}
