@@ -54,7 +54,7 @@ An Orca workspace is often several repositories at once (services, apps, a vendo
 From GitHub — Orca prints an approval fingerprint listing what the plugin would be granted; re-run with it to accept:
 
 ```bash
-orca plugin install lei0320/orca_workspace_diff --ref v0.19.0
+orca plugin install lei0320/orca_workspace_diff --ref v0.19.1
 orca plugin install lei0320/orca_workspace_diff --approve <fingerprint>
 ```
 
