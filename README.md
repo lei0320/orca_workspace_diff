@@ -1,5 +1,7 @@
 # Workspace Diff
 
+English | [简体中文](README.zh-CN.md)
+
 An [Orca](https://github.com/orca-app/orca) plugin: a right-sidebar panel that shows the uncommitted changes of **every git repository in the focused workspace** as a GitHub-style diff — side-by-side or inline, kept live while your agents edit files.
 
 ![Split view, light theme](docs/screenshots/split-light.png)
