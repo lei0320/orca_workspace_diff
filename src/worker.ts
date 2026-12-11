@@ -198,17 +198,16 @@ async function findRepos(root: string): Promise<string[]> {
 }
 
 /** A watcher per repository, so the panel reloads when the session writes a file. */
-const watchers = new Map<string, FSWatcher>()
 let pushTimer: ReturnType<typeof setTimeout> | null = null
 
 function watchRepos(roots: string[], notify: () => void): void {
-  for (const [root, watcher] of watchers) {
+  for (const [root, watcher] of state.watchers) {
     if (roots.includes(root)) continue
     watcher.close()
-    watchers.delete(root)
+    state.watchers.delete(root)
   }
   for (const root of roots) {
-    if (watchers.has(root)) continue
+    if (state.watchers.has(root)) continue
     // shortcut: recursive watch is cheap on macOS and Windows but walks the tree on Linux,
     // where the panel keeps its Refresh button; upgrade if Linux users ask for live diffs.
     if (process.platform === 'linux') continue
@@ -221,9 +220,9 @@ function watchRepos(roots: string[], notify: () => void): void {
       watcher.unref()
       watcher.on('error', () => {
         watcher.close()
-        watchers.delete(root)
+        state.watchers.delete(root)
       })
-      watchers.set(root, watcher)
+      state.watchers.set(root, watcher)
     } catch {
       // No watcher for this repository: the manual refresh still works.
     }
@@ -286,10 +285,7 @@ function summarize(file: FileDiff): FileSummary {
 }
 
 /** The cache the snapshot leaves behind: full rows, fetched one file at a time. */
-let cache: { gen: number; repos: Map<string, FileDiff[]> } = { gen: 0, repos: new Map() }
 // The focused workspace's folder: `editor.open` wants paths relative to it.
-let workspaceRoot = ''
-const blameCache = new Map<string, BlameAnswer>()
 
 /** `git blame --porcelain` header block for one line: first hex line, then key/value lines. */
 function parseBlame(out: GitResult): BlameAnswer {
@@ -342,8 +338,8 @@ async function snapshot(orca: OrcaWorkerApi): Promise<DiffSnapshot> {
     }
   }
 
-  workspaceRoot = root
-  const gen = cache.gen + 1
+  state.root = root
+  const gen = state.cache.gen + 1
   const repos = new Map<string, FileDiff[]>()
   const summaries: RepoSummary[] = []
   const roots = await findRepos(root)
@@ -360,9 +356,9 @@ async function snapshot(orca: OrcaWorkerApi): Promise<DiffSnapshot> {
       summaries.push({ name, path: repo, files: files.map(summarize), ...(truncated ? { truncated } : {}), ...(error ? { error } : {}) })
     }
   }
-  cache = { gen, repos }
+  state.cache = { gen, repos }
   // New commits can change who last touched a line: yesterday's blame is stale.
-  blameCache.clear()
+  state.blame.clear()
   return {
     gen,
     workspace: { name, branch, path: root, ...(context.workspaceId ? { workspaceId: context.workspaceId } : {}) },
@@ -418,15 +414,24 @@ async function bounded(file: FileDiff, root: string, path: string, tail = true):
  *  names rows the worker already has instead of shipping their text back. */
 const stripCr = (line: string) => line.replace(/\r$/, '')
 
-// The bytes each write replaced, newest last: one undo step puts back the latest write, so a
-// pick that spanned files comes back one file per click instead of only the file written last.
-// `wrote` is what the write left behind: undo refuses when the file moved on since.
-const lastWrites: { file: string; bytes: Buffer; wrote: Buffer | null }[] = []
+/** Everything this worker remembers between requests: the snapshot it cached and the workspace
+ *  root it belongs to, the one step of undo each written file keeps, blame answers, and the
+ *  file watchers. One object, so `deactivate` can drop the whole session in one line. */
+const state = {
+  cache: { gen: 0, repos: new Map<string, FileDiff[]>() } as { gen: number; repos: Map<string, FileDiff[]> },
+  root: '',
+  // The bytes each write replaced, newest last: one undo step puts back the latest write, so a
+  // pick that spanned files comes back one file per click. `wrote` is what the write left
+  // behind: undo refuses when the file moved on since.
+  undo: [] as { file: string; bytes: Buffer; wrote: Buffer | null }[],
+  blame: new Map<string, BlameAnswer>(),
+  watchers: new Map<string, FSWatcher>()
+}
 // Bounded: a long review session must not hold every replaced byte of it.
 const MAX_UNDO = 20
 function pushUndo(entry: { file: string; bytes: Buffer; wrote: Buffer | null }): void {
-  lastWrites.push(entry)
-  if (lastWrites.length > MAX_UNDO) lastWrites.shift()
+  state.undo.push(entry)
+  if (state.undo.length > MAX_UNDO) state.undo.shift()
 }
 
 /** A merge, rebase or cherry-pick in flight owns the index: a hand edit would confuse it. */
@@ -498,11 +503,11 @@ function onCache<In extends { gen: number }, Out>(payload: In, run: (payload: In
 }
 
 /** The one staleness test: a handler that parses its own payload uses it directly. */
-const isFresh = (gen: number | undefined): boolean => gen === cache.gen
+const isFresh = (gen: number | undefined): boolean => gen === state.cache.gen
 
 /** The cached rows of one file: `null` once it stopped being changed (or the workspace moved). */
 function cachedFile(root: string, path: string): FileDiff | null {
-  return (cache.repos.get(root) ?? []).find((file) => file.path === path) ?? null
+  return (state.cache.repos.get(root) ?? []).find((file) => file.path === path) ?? null
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -556,8 +561,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('diff.open', async ({ workspaceId, root, path }) => {
     if (!workspaceId || !root || !path) return { opened: false }
     // Orca's editor takes a path inside the workspace, not the absolute one the repository has.
-    const inside = relative(workspaceRoot, join(root, path))
-    if (!workspaceRoot || inside.startsWith('..')) return { opened: false, error: 'outside_workspace' }
+    const inside = relative(state.root, join(root, path))
+    if (!state.root || inside.startsWith('..')) return { opened: false, error: 'outside_workspace' }
     try {
       await orca.host.call('editor.open', { workspaceId, path: inside })
       return { opened: true }
@@ -603,7 +608,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!needle) return { total: 0, files: 0, hits: [] }
     const hits: { root: string; path: string; hunk: number; row: number; id: string }[] = []
     let total = 0
-    for (const [root, files] of cache.repos) {
+    for (const [root, files] of state.cache.repos) {
       for (const file of files) {
         if (file.binary) continue
         file.hunks.forEach((hunk, hi) => {
@@ -661,15 +666,15 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('diff.blame', (payload) =>
     onCache(payload, async ({ root, path, side, line }) => {
       const key = root + '\u0000' + path + '\u0000' + side + line
-      const hit = blameCache.get(key)
+      const hit = state.blame.get(key)
       if (hit) return hit
       const args = ['blame', '--porcelain', '-L', `${line},${line}`]
       if (side === 'old') args.push('HEAD') // a deleted line only exists in HEAD
       args.push('--', path)
       const out = await git(root, args, 200_000)
       const answer = parseBlame(out)
-      if (blameCache.size >= 4096) blameCache.clear()
-      blameCache.set(key, answer)
+      if (state.blame.size >= 4096) state.blame.clear()
+      state.blame.set(key, answer)
       return answer
     })
   )
@@ -787,19 +792,19 @@ export default function activate(orca: OrcaWorkerApi): void {
   )
 
   orca.panels.handle('diff.undo', async () => {
-    const last = lastWrites[lastWrites.length - 1]
+    const last = state.undo[state.undo.length - 1]
     if (!last) return { ok: false }
     const current = await readFile(last.file).catch(() => null)
     // The agent wrote the file after ours: the old bytes would drop that edit, and the step
     // is worth nothing any more, so it goes.
     const untouched = last.wrote ? !!current && current.equals(last.wrote) : !current
     if (!untouched) {
-      lastWrites.pop()
-      return { ok: false, error: 'stale', remaining: lastWrites.length }
+      state.undo.pop()
+      return { ok: false, error: 'stale', remaining: state.undo.length }
     }
-    lastWrites.pop()
+    state.undo.pop()
     await writeFile(last.file, last.bytes)
-    return { ok: true, file: last.file, remaining: lastWrites.length }
+    return { ok: true, file: last.file, remaining: state.undo.length }
   })
 
   orca.panels.handle('diff.commit', (payload) =>
