@@ -1,6 +1,9 @@
 // Unified diff -> the rows a two-column (GitHub split) view needs. Pure string work, so the
 // worker can hand the panel ready-to-render rows and the parser stays testable on its own.
 import { diffWordsWithSpace } from './vendor/jsdiff.cjs'
+import { rowId } from './rowid'
+
+export { rowId }
 
 /** One side of a split row: a line number plus the text, and why it is there.
  *  `segs` is the word-level diff inside a changed line (GitHub's darker word marks). */
@@ -210,11 +213,6 @@ export function fileStamp(file: FileDiff): string {
     }
   }
   return hash.toString(36)
-}
-
-/** A row's identity inside its file: stable across re-renders and layout switches. */
-export function rowId(row: Row): string {
-  return (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '')
 }
 
 /** A file git has never seen, shown the way GitHub shows an added file. */

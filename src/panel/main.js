@@ -7,6 +7,7 @@ import { statBlocks, summaryText } from './stats.ts'
 import { createAnswers } from './answers.ts'
 import { createSections } from './sections.ts'
 import { createStashView } from './stash.ts'
+import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
 
       // The frame installs `orca` as a global already; never redeclare that name.
       const api = window.orca
@@ -641,11 +642,6 @@ import { createStashView } from './stash.ts'
         return bar
       }
 
-      // vscode-codicons (MIT), copied verbatim — the same set the rest of the header uses.
-      const ICON_COPY = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 5V12.73C2.4 12.38 2 11.74 2 11V5C2 2.79 3.79 1 6 1H9C9.74 1 10.38 1.4 10.73 2H6C4.35 2 3 3.35 3 5ZM11 15H6C4.897 15 4 14.103 4 13V5C4 3.897 4.897 3 6 3H11C12.103 3 13 3.897 13 5V13C13 14.103 12.103 15 11 15ZM12 5C12 4.448 11.552 4 11 4H6C5.448 4 5 4.448 5 5V13C5 13.552 5.448 14 6 14H11C11.552 14 12 13.552 12 13V5Z"/></svg>'
-      // A left-turning arrow: the shape every "put this back" button uses.
-      const ICON_REVERT = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 5.5H9.25A3.25 3.25 0 0 1 9.25 12H6.5v-1h2.75a2.25 2.25 0 0 0 0-4.5H4.5v1.75L1.75 5.5 4.5 2.75V5.5Z"/></svg>'
-      const ICON_OPEN = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.58594 1.00098C8.98394 1.00098 9.36646 1.15943 9.64746 1.44043L12.5605 4.35352C12.8415 4.63552 13.001 5.01704 13.001 5.41504V13.001C13.001 14.106 12.106 15.001 11.001 15.001H5.00098C3.89599 15.001 3.00098 14.106 3.00098 13.001V6.00098H4.00098V13.001C4.00098 13.553 4.44899 14.001 5.00098 14.001H11.001C11.553 14.001 12.001 13.553 12.001 13.001V6.00098H9.50098C8.67299 6.00096 8.00098 5.32897 8.00098 4.50098V2.00098C7.99198 1.97699 7.98265 1.9527 7.97266 1.92871C7.89674 1.74704 7.78717 1.5812 7.64746 1.44238L7.20605 1.00098H8.58594ZM9 4.5C9 4.776 9.224 5 9.5 5H11.793L9 2.20703V4.5Z"/><path d="M4.5 0C4.63299 0 4.75952 0.0534683 4.85352 0.147461L6.85352 2.14746C6.90042 2.19336 6.93789 2.24775 6.96289 2.30859C6.98789 2.36959 7.00097 2.43498 7.00098 2.50098C7.00098 2.56698 6.98789 2.63236 6.96289 2.69336C6.93789 2.75323 6.90043 2.80956 6.85352 2.85547L4.85352 4.85547C4.75956 4.94917 4.63278 5.00195 4.5 5.00195C4.36722 5.00195 4.24044 4.94917 4.14648 4.85547C4.05248 4.76147 3.99902 4.63398 3.99902 4.50098C3.99903 4.36799 4.05249 4.24146 4.14648 4.14746L5.29297 3.00098H2.5C2.10201 3.00098 1.72045 3.15944 1.43945 3.44043C1.15846 3.72242 1.00001 4.10298 1 4.50098V5.50098C1 5.63398 0.947516 5.76147 0.853516 5.85547C0.759563 5.94817 0.632774 6.00098 0.5 6.00098C0.367225 6.00098 0.240437 5.94917 0.146484 5.85547C0.0534844 5.76147 0 5.63398 0 5.50098V4.50098C6.17892e-06 3.83799 0.263427 3.20239 0.732422 2.7334C1.20142 2.26441 1.83701 2.00098 2.5 2.00098H5.29297L4.14648 0.855469C4.05248 0.761469 3.99902 0.633977 3.99902 0.500977C3.99903 0.367985 4.05249 0.241455 4.14648 0.147461C4.24048 0.0534683 4.36701 0 4.5 0Z"/></svg>'
 
       // A header action: the icon, the tooltip, and a short "done" flash instead of a toast.
       function headerAction(title, icon) {
@@ -688,7 +684,7 @@ import { createStashView } from './stash.ts'
       const { fileSection, cutNote, fillBody } = createSections({
         api, L, state, el, statBar, headerAction, flashAction, openInEditor, copyText, localize,
         diffTable, settle, toggleSection, setCollapsed, isViewed, setViewed, offerUndo, load,
-        toggleHistory, fileKey, icons: { revert: ICON_REVERT, copy: ICON_COPY, open: ICON_OPEN }
+        toggleHistory, fileKey, icons: { revert: REVERT, copy: COPY, open: OPEN }
       })
 
 
@@ -1358,7 +1354,7 @@ import { createStashView } from './stash.ts'
 
       function folderIcon() {
         const span = el('span', 'fic')
-        span.innerHTML = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 4.5V6H5.58579C5.71839 6 5.84557 5.94732 5.93934 5.85355L7.29289 4.5L5.93934 3.14645C5.84557 3.05268 5.71839 3 5.58579 3H3.5C2.67157 3 2 3.67157 2 4.5ZM1 4.5C1 3.11929 2.11929 2 3.5 2H5.58579C5.98361 2 6.36514 2.15804 6.64645 2.43934L8.20711 4H12.5C13.8807 4 15 5.11929 15 6.5V11.5C15 12.8807 13.8807 14 12.5 14H3.5C2.11929 14 1 12.8807 1 11.5V4.5ZM2 7V11.5C2 12.3284 2.67157 13 3.5 13H12.5C13.3284 13 14 12.3284 14 11.5V6.5C14 5.67157 13.3284 5 12.5 5H8.20711L6.64645 6.56066C6.36514 6.84197 5.98361 7 5.58579 7H2Z"/></svg>'
+        span.innerHTML = FOLDER
         return span
       }
 
@@ -1368,7 +1364,7 @@ import { createStashView } from './stash.ts'
         row.style.paddingLeft = 8 + depth * 14 + 'px'
         row.setAttribute('aria-expanded', String(!closed))
         const chev = el('span', 'chev')
-        chev.innerHTML = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3.14598 5.85423L7.64598 10.3542C7.84098 10.5492 8.15798 10.5492 8.35298 10.3542L12.853 5.85423C13.048 5.65923 13.048 5.34223 12.853 5.14723C12.658 4.95223 12.341 4.95223 12.146 5.14723L7.99998 9.29323L3.85398 5.14723C3.65898 4.95223 3.34198 4.95223 3.14698 5.14723C2.95198 5.34223 2.95098 5.65423 3.14598 5.85423Z"/></svg>'
+        chev.innerHTML = CHEVRON
         const totals = folderTotals(node)
         row.append(
           chev,

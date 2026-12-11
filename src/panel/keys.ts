@@ -44,9 +44,5 @@ export const FK = {
   other: (key: string): boolean => key.includes('\u0001')
 }
 
-type Row = { left?: { n: number }; right?: { n: number } }
-
-/** A row's identity inside its file: stable across re-renders and layout switches. */
-export function rowId(row: Row): string {
-  return (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '')
-}
+// Row identity lives with the parser, so the panel and the worker cannot drift apart.
+export { rowId } from '../rowid.ts'
