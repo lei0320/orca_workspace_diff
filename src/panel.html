@@ -1305,13 +1305,11 @@
             copyPath: '复制路径',
             openEditor: '在编辑器中打开',
             openNeedsWorkspace: '此工作区没有可用于打开编辑器的 id。',
-            histEmpty: '该文件没有提交历史。',
             histBack: '返回列表',
             stashTitle: '查看 Stash 列表',
             stashNone: '没有 Stash',
             stashNoneDetail: '这个工作区的仓库都没有 stash。',
             stashBack: '返回文件列表',
-            mergeCommit: '合并提交没有单一两列 diff，无法展示。',
             rel: (s) =>
               s < 60 ? '刚刚'
               : s < 3600 ? Math.floor(s / 60) + ' 分钟前'
@@ -1320,8 +1318,6 @@
               : s < 31536000 ? Math.floor(s / 2592000) + ' 个月前'
               : Math.floor(s / 31536000) + ' 年前',
             fileErr: '无法加载 diff：',
-            fileChanged: '文件已不在变更列表，请刷新。',
-            remoteWorkspace: '工作区不在本机（远程工作区？）',
             oneFile: ' 个文件有变更',
             files: ' 个文件有变更',
             line: ' 行',
@@ -1346,20 +1342,7 @@
             restore: '退回 HEAD 版本',
             restoreArm: '再次点击确认退回整个文件',
             restoreDone: '文件已退回 HEAD',
-            conflict: '仓库正在合并或变基，先结束再撤销。',
-            fileDeleted: '文件已删除 — 用整个文件退回，而不是撤销行。',
-            stale: '文件已被改动，撤销已取消 — 刷新后再试。',
-            nothing: '选中的行没有改动。',
-            noRef: '没有这个版本。',
-            restoreFailed: 'git 拒绝了这次退回（未跟踪的文件没有历史版本）。',
-            emptySelection: '没有选中内容。',
-            tooLarge: '选区太大，无法粘贴 — 少选几行。',
-            noTerminal: '当前聊天没有可写入的终端，已复制 — 粘贴到输入框（⌘V）',
             collapseFile: '折叠/展开该文件',
-            binary: '二进制文件 — 无文本 diff',
-            noCommit: '这个提交没有改动该文件。',
-            noBlame: '这一行没有记录归属。',
-            outsideWorkspace: '该文件在工作区之外。',
             noTextChanges: '此文件没有文本改动',
             truncated: 'Diff 过大，已截断，仅显示部分。',
             renamedFrom: '改自'
@@ -1395,13 +1378,11 @@
             copyPath: 'Copy path',
             openEditor: 'Open in editor',
             openNeedsWorkspace: 'This workspace has no id to open an editor with.',
-            histEmpty: 'No commit history for this file.',
             histBack: 'Back to history',
             stashTitle: 'Show stashes',
             stashNone: 'No stashes',
             stashNoneDetail: 'No repository in this workspace has a stash.',
             stashBack: 'Back to the files',
-            mergeCommit: 'Merge commits have no single two-sided diff to show.',
             rel: (s) =>
               s < 60 ? 'just now'
               : s < 3600 ? Math.floor(s / 60) + ' minutes ago'
@@ -1410,8 +1391,6 @@
               : s < 31536000 ? Math.floor(s / 2592000) + ' months ago'
               : Math.floor(s / 31536000) + ' years ago',
             fileErr: 'Could not load diff: ',
-            fileChanged: 'File is no longer changed; refresh.',
-            remoteWorkspace: 'Workspace folder is not on this machine (remote workspace?)',
             oneFile: ' file changed',
             files: ' files changed',
             line: ' line',
@@ -1435,47 +1414,36 @@
             restore: 'Restore HEAD version',
             restoreArm: 'Click again to restore the whole file',
             restoreDone: 'File restored from HEAD',
-            conflict: 'A merge or rebase is in progress — finish it before reverting.',
-            fileDeleted: 'The file is deleted — restore the whole file instead of reverting lines.',
-            stale: 'The file changed since this view, so nothing was written. Refresh and try again.',
-            nothing: 'The picked lines have no changes.',
-            noRef: 'No such revision.',
-            restoreFailed: 'git refused the restore (an untracked file has no earlier version).',
-            emptySelection: 'Nothing selected.',
-            tooLarge: 'Selection is too large to paste — pick fewer lines.',
-            noTerminal: 'This chat has no writable terminal, so the block was copied — paste it into the input.',
             collapseFile: 'Collapse or expand this file',
-            binary: 'Binary file — no text diff',
-            noCommit: 'This commit does not touch the file.',
-            noBlame: 'No blame for this line.',
-            outsideWorkspace: 'That file is outside the workspace.',
             noTextChanges: 'No text changes in this file',
             truncated: 'Diff truncated — too large for one view.',
             renamedFrom: 'from'
           }
       // Worker error codes → local text; anything else is a raw message.
-      const CODES = {
-        no_agent_terminal: 'noTerminal',
-        empty_selection: 'emptySelection',
-        too_large: 'tooLarge',
-        file_changed: 'fileChanged',
-        remote_workspace: 'remoteWorkspace',
-        merge_commit: 'mergeCommit',
-        no_history: 'histEmpty',
-        no_stashes: 'stashNone',
-        no_stash: 'stashNone',
-        conflict: 'conflict',
-        file_deleted: 'fileDeleted',
-        stale: 'stale',
-        nothing: 'nothing',
-        no_ref: 'noRef',
-        no_commit: 'noCommit',
-        no_blame: 'noBlame',
-        outside_workspace: 'outsideWorkspace',
-        restore_failed: 'restoreFailed',
-        binary: 'binary'
+      // Every code src/worker.ts can answer with, in both languages: one table, so a code added
+      // there cannot reach a Chinese panel as an English enum value (the 0.22.0 miss).
+      const ERRORS = {
+        no_agent_terminal: ['当前聊天没有可写入的终端，已复制 — 粘贴到输入框（⌘V）', 'This chat has no writable terminal, so the block was copied — paste it into the input.'],
+        empty_selection: ['没有选中内容。', 'Nothing selected.'],
+        too_large: ['选区太大，无法粘贴 — 少选几行。', 'Selection is too large to paste — pick fewer lines.'],
+        file_changed: ['文件已不在变更列表，请刷新。', 'File is no longer changed; refresh.'],
+        remote_workspace: ['工作区不在本机（远程工作区？）', 'Workspace folder is not on this machine (remote workspace?)'],
+        merge_commit: ['合并提交没有单一两列 diff，无法展示。', 'Merge commits have no single two-sided diff to show.'],
+        no_history: ['该文件没有提交历史。', 'No commit history for this file.'],
+        no_stashes: ['没有 Stash', 'No stashes'],
+        no_stash: ['没有这个 Stash。', 'No such stash.'],
+        conflict: ['仓库正在合并或变基，先结束再撤销。', 'A merge or rebase is in progress — finish it before reverting.'],
+        file_deleted: ['文件已删除 — 用整个文件退回，而不是撤销行。', 'The file is deleted — restore the whole file instead of reverting lines.'],
+        stale: ['文件已被改动，撤销已取消 — 刷新后再试。', 'The file changed since this view, so nothing was written. Refresh and try again.'],
+        nothing: ['选中的行没有改动。', 'The picked lines have no changes.'],
+        no_ref: ['没有这个版本。', 'No such revision.'],
+        no_commit: ['这个提交没有改动该文件。', 'This commit does not touch the file.'],
+        no_blame: ['这一行没有记录归属。', 'No blame for this line.'],
+        outside_workspace: ['该文件在工作区之外。', 'That file is outside the workspace.'],
+        restore_failed: ['git 拒绝了这次退回（未跟踪的文件没有历史版本）。', 'git refused the restore (an untracked file has no earlier version).'],
+        binary: ['二进制文件 — 无文本 diff', 'Binary file — no text diff'],
       }
-      const localize = (code) => (code && CODES[code] ? L[CODES[code]] : code)
+      const localize = (code) => (code && ERRORS[code] ? ERRORS[code][ZH ? 0 : 1] : code)
       // Orca renders the tab title from the manifest (a plain string, no locale
       // support), so only the html <title> and the placeholder can follow the UI language.
       document.title = L.panel
@@ -1799,7 +1767,7 @@
       }
 
       function diffTable(file, key) {
-        if (file.binary) return el('div', 'note', L.binary)
+        if (file.binary) return el('div', 'note', localize('binary'))
         if (!file.hunks.length) return el('div', 'note', L.noTextChanges)
         const tbody = el('tbody')
         // table-layout: fixed sizes columns from the first row, and the first row here is
@@ -1913,7 +1881,7 @@
       const fileKey = (entry) => FK.worktree(entry.root, entry.file.path)
       // The pure helpers a unit test drives without a browser (src/panel.test.ts); the frame
       // is its own sandbox, so this hands out nothing the page cannot already see.
-      window.__wdPure = { FK, rowId }
+      window.__wdPure = { FK, rowId, ERRORS }
 
       // A stored diff a reader has already gone through: the stamps live in localStorage.
       function readViewed() {
@@ -2085,7 +2053,7 @@
             }
             disarmed()
             const answer = await api.plugin.request('diff.restore', { gen: state.gen, root: entry.root, path: file.path })
-            if (answer.stale) return flashAction(back, L.stale, L.restore)
+            if (answer.stale) return flashAction(back, localize('stale'), L.restore)
             if (answer.error) return flashAction(back, localize(answer.error), L.restore)
             offerUndo()
             flashAction(back, L.restoreDone, L.restore)
@@ -2424,7 +2392,7 @@
         if (!st || !body) return
         st.commit = null
         body.textContent = ''
-        if (!st.list.length) return body.append(el('div', 'note', st.error ? localize(st.error) : L.histEmpty))
+        if (!st.list.length) return body.append(el('div', 'note', localize(st.error || 'no_history')))
         const list = el('div', 'histlist')
         for (const c of st.list) {
           const item = el('button', 'hitem')
@@ -3271,7 +3239,7 @@
         if (answer.error) return syncSel(localize(answer.error))
         // Chats without a terminal cannot be typed into; the worker put the block on the
         // system clipboard (pbcopy), so it is one paste away from the chat input.
-        if (answer.copied) return syncSel(L.noTerminal)
+        if (answer.copied) return syncSel(localize('no_agent_terminal'))
         const copied = await copyText(answer.text || '')
         syncSel(copied ? L.copied : L.copyBlocked)
       }
@@ -3305,7 +3273,7 @@
           // Earlier files of the same pick may already be written: reload before saying why.
           if (answer.stale) {
             await load()
-            return syncSel(L.stale)
+            return syncSel(localize('stale'))
           }
           if (answer.error) {
             await load()

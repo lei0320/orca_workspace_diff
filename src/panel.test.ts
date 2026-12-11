@@ -18,7 +18,7 @@ const stub = (): unknown =>
     has: () => true
   })
 
-function load(): { FK: any; rowId: (row: any) => string } {
+function load(): { FK: any; rowId: (row: any) => string; ERRORS: Record<string, [string, string]> } {
   const noop = () => {}
   const context: Record<string, unknown> = {
     document: stub(),
@@ -74,4 +74,22 @@ test('a row id survives the layouts a re-render can switch between', () => {
   assert.equal(rowId({ left: { n: 12 }, right: { n: 13 } }), '12-13')
   assert.equal(rowId({ left: null, right: { n: 4 } }), '-4')
   assert.equal(rowId({ left: { n: 9 }, right: null }), '9-')
+})
+
+// The panel cannot import the worker, so the table is the only contract between them: a code
+// the worker answers with but the table lacks reaches the reader as an English enum value.
+test('every code the worker can answer with is spelled out in both languages', () => {
+  const { ERRORS } = load()
+  const codes = new Set<string>()
+  for (const file of ['./worker.ts', './revert.ts']) {
+    const source = readFileSync(new URL(file, import.meta.url), 'utf8')
+    for (const match of source.matchAll(/error: '([a-z_]+)'/g)) codes.add(match[1])
+  }
+  assert.ok(codes.size > 10, 'the scan found no codes — the pattern went stale')
+  const missing = [...codes].filter((code) => !ERRORS[code])
+  assert.deepEqual(missing, [])
+  for (const [code, text] of Object.entries(ERRORS)) {
+    assert.equal(text.length, 2, code + ' needs a Chinese and an English line')
+    assert.ok(text[0].trim() && text[1].trim(), code + ' has an empty line')
+  }
 })
