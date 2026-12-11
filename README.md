@@ -31,6 +31,7 @@ An Orca workspace is often several repositories at once (services, apps, a vendo
 - **Multi-repository.** Filter chips per repository, named by their path inside the workspace (`services/api` vs `apps/api`), `A`/`M`/`D`/`R` badges per file, per-file `+N −N` and a five-block diffstat.
 - **Folder tree** with a per-status filter, plus a plain file list when you prefer it. A chip changes what is on screen, not what was fetched: the files it brings back are already in memory.
 - **Viewed marks** (GitHub's checkbox) that auto-fold the file, survive a refresh, and clear themselves when the file changes again.
+- **Per-file header actions**: open the file's history, restore it from `HEAD`, copy its path, open it in Orca's editor — and the Viewed box, which folds the file as it marks it.
 - **Content search** in both layouts: the worker counts every match, so the counter is the whole diff's and a jump reaches a row no slab has built yet.
 - **Per-line blame hover**, anchored under the side you point at, with the commit hash as a link into the file's history.
 - **File history** — the commits that touched the file, each one viewable as a diff.
@@ -64,7 +65,7 @@ An Orca workspace is often several repositories at once (services, apps, a vendo
 From GitHub — Orca prints an approval fingerprint listing what the plugin would be granted; re-run with it to accept:
 
 ```bash
-orca plugin install lei0320/orca_workspace_diff --ref v0.20.1
+orca plugin install lei0320/orca_workspace_diff --ref v0.24.14
 orca plugin install lei0320/orca_workspace_diff --approve <fingerprint>
 ```
 
@@ -117,7 +118,7 @@ src/vendor/       shiki.js, jsdiff.cjs, their type shims
 npm install
 orca plugin types .     # writes .orca/types, which tsconfig.json extends
 npm run typecheck       # tsc --noEmit
-npm run test            # orca plugin test . — runs diff.test.ts + worker.test.ts
+npm run test            # orca plugin test . — diff, panel, worker and writes tests
 orca plugin dev load .  # load into Orca as a development plugin
 orca plugin dev reload . --approve   # after editing
 orca plugin shot . --panel workspace-diff --theme dark --out /tmp/shot.png

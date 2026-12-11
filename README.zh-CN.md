@@ -31,6 +31,7 @@
 - **多仓库。** 按仓库出筛选 chip，用工作区内的相对路径命名（`services/api` 与 `apps/api` 不会混），每个文件带 `A`/`M`/`D`/`R` 标记、`+N −N` 与五格 diffstat。
 - **文件夹树**，带按状态筛选；也可以切成平铺列表。状态 chip 只改屏幕上的东西，不改已经取回的东西：切回来时文件都还在内存里。
 - **Viewed 标记**（GitHub 那个勾选框）：勾上自动折叠该文件，刷新后保留，文件再次变化时自动取消。
+- **文件头的四个操作**：打开该文件的提交历史、退回 `HEAD` 版本、复制路径、在 Orca 编辑器里打开。旁边就是 Viewed 勾选框，勾上即折叠。
 - **内容搜索**：命中计数 + 上一个/下一个跳转，双列与单列都支持。
 - **逐行 blame 悬停**：提示框锚定在你指的那一侧下方，commit hash 是链接，点了直接进该文件的历史。
 - **文件历史**：这个文件被哪些提交改过，每条都能当 diff 打开。
@@ -64,7 +65,7 @@
 从 GitHub 安装 —— Orca 会先打印一个 approval fingerprint，列出它将被授予的权限；加 `--approve` 再跑一次表示接受：
 
 ```bash
-orca plugin install lei0320/orca_workspace_diff --ref v0.20.1
+orca plugin install lei0320/orca_workspace_diff --ref v0.24.14
 orca plugin install lei0320/orca_workspace_diff --approve <fingerprint>
 ```
 
@@ -116,7 +117,7 @@ src/vendor/       shiki.js、jsdiff.cjs 及其类型声明
 npm install
 orca plugin types .     # 生成 .orca/types，tsconfig.json 继承它
 npm run typecheck       # tsc --noEmit
-npm run test            # orca plugin test . — 跑 diff.test.ts + worker.test.ts
+npm run test            # orca plugin test . — 跑 diff、panel、worker、writes 四个测试文件
 orca plugin dev load .  # 装进 Orca 作为开发插件
 orca plugin dev reload . --approve   # 改完代码热重载
 orca plugin shot . --panel workspace-diff --theme dark --out /tmp/shot.png
