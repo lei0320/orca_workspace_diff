@@ -88,6 +88,18 @@ index 1111111..2222222 100644
   assert.equal(file.path, 'dir/é.ts')
 })
 
+test('named escapes are decoded, not taken literally', () => {
+  // A path with a CR or a bell is legal; reading "\\r" as the letter r would open another file.
+  const [file] = parseDiff(`diff --git "a/we\\rird\\tbell\\a.txt" "b/we\\rird\\tbell\\a.txt"
+--- "a/we\\rird\\tbell\\a.txt"
++++ "b/we\\rird\\tbell\\a.txt"
+@@ -1 +1 @@
+-a
++b
+`)
+  assert.equal(file.path, 'we\rird\tbell\u0007.txt')
+})
+
 test('an untracked file becomes an all-added file', () => {
   const file = addedFileDiff('notes/todo.md', '- one\n- two\n')
   assert.equal(file.status, 'A')

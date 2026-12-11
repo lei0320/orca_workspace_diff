@@ -58,8 +58,10 @@ function unquote(raw: string): string {
       continue
     }
     const next = body[++i]
-    if (next === 't') bytes.push(9)
-    else if (next === 'n') bytes.push(10)
+    // Git's C-style quoting: the named escapes, then octal for the rest. A missing entry here
+    // turns the escape into its letter, which is a different (wrong) path to open or revert.
+    const named = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '\\': 92, '"': 34 }[next]
+    if (named !== undefined) bytes.push(named)
     else if (next >= '0' && next <= '7') {
       bytes.push(parseInt(body.slice(i, i + 3), 8))
       i += 2
