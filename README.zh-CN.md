@@ -74,7 +74,7 @@ cd orca_workspace_diff
 orca plugin dev load .
 ```
 
-然后在 Orca 右侧边栏打开 **工作区 Diff**（侧边栏标签取自 manifest，是固定字符串；面板正文跟随你的 Orca 语言）。
+然后在 Orca 右侧边栏打开 **工作区改动**（侧边栏标签取自 manifest，是固定字符串；面板正文跟随你的 Orca 语言）。
 
 ## 权限
 

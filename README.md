@@ -74,7 +74,7 @@ cd orca_workspace_diff
 orca plugin dev load .
 ```
 
-Then open it from Orca's right sidebar → **工作区 Diff** (the sidebar label comes from the manifest and is a fixed string; the panel body follows your Orca language).
+Then open it from Orca's right sidebar → **工作区改动** (the sidebar label comes from the manifest and is a fixed string; the panel body follows your Orca language).
 
 ## Permissions
 

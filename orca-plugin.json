@@ -32,7 +32,7 @@
     "panels": [
       {
         "id": "workspace-diff",
-        "title": "工作区 Diff",
+        "title": "工作区改动",
         "icon": "code",
         "entry": "src/panel.html",
         "ui": "html"
