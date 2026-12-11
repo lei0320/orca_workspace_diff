@@ -24,12 +24,12 @@ An Orca workspace is often several repositories at once (services, apps, a vendo
 - **Editor typography.** Code cells follow the editor's font, size and ligatures (`editor.readTypography`), updating live when they change.
 - **Slab rendering.** A 4,000-row diff paints its first ~900 rows and grows as you scroll; rows nobody scrolls to are never built. Search and hunk jumps finish the table first.
 - **Stay live.** Each repository is watched (`fs.watch`, 400 ms debounce); a session that writes or commits updates an open panel within a second, without losing the scroll position.
-- **Jump between changes.** `↑`/`↓` walk every hunk of every loaded file, unfold the file they land in, flash the row, and wrap at the ends like VS Code's F7.
+- **Jump between changes.** `↑`/`↓` walk every hunk of every loaded file, unfold the file they land in, flash the row, show the position (`3/12`), and wrap at the ends like VS Code's F7.
 
 **Navigation and review**
 
 - **Multi-repository.** Filter chips per repository, named by their path inside the workspace (`services/api` vs `apps/api`), `A`/`M`/`D`/`R` badges per file, per-file `+N −N` and a five-block diffstat.
-- **Folder tree** with a per-status filter, plus a plain file list when you prefer it.
+- **Folder tree** with a per-status filter, plus a plain file list when you prefer it. A chip changes what is on screen, not what was fetched: the files it brings back are already in memory.
 - **Viewed marks** (GitHub's checkbox) that auto-fold the file, survive a refresh, and clear themselves when the file changes again.
 - **Content search** in both layouts: the worker counts every match, so the counter is the whole diff's and a jump reaches a row no slab has built yet.
 - **Per-line blame hover**, anchored under the side you point at, with the commit hash as a link into the file's history.

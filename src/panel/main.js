@@ -955,10 +955,14 @@ import { createSearch } from './search.ts'
 
       function render() {
         const data = state.data
-        state.answers.reset()
+        // Answers survive a re-render: a chip, a filter or a tree toggle only changes what is
+        // on screen, and refetching every visible file for that costs a burst of git reads.
+        // A new snapshot or the whitespace rule calls answers.reset() from where it happens.
         state.sections = new Map()
         // A view rebuild has no scroll target to honor: only load() re-arms one.
         state.scrollTarget = null
+        // The hunk counter describes the table being built now, not the one that left.
+        $('ccount').hidden = true
         // Rebuilt sections lose their history bodies; the views themselves are transient.
         state.hist.clear()
         $('wsname').textContent = data && data.workspace ? data.workspace.name : L.noWorkspace
@@ -1679,12 +1683,19 @@ import { createSearch } from './search.ts'
 
       function gotoChange(step) {
         const anchors = changeAnchors()
-        if (!anchors.length) return
+        const ccount = $('ccount')
+        if (!anchors.length) {
+          ccount.hidden = true
+          return
+        }
         const at = anchors.indexOf(state.navEl)
-        const target =
+        const pos =
           at < 0
-            ? anchors[step > 0 ? 0 : anchors.length - 1]
-            : anchors[(at + step + anchors.length) % anchors.length]
+            ? step > 0
+              ? 0
+              : anchors.length - 1
+            : (at + step + anchors.length) % anchors.length
+        const target = anchors[pos]
         // A jump into a folded file opens it, or the row would scroll nowhere.
         const section = target.closest('section.file')
         if (section?.classList.contains('collapsed')) setCollapsed(section, false, true)
@@ -1693,6 +1704,11 @@ import { createSearch } from './search.ts'
         void target.offsetWidth
         target.classList.add('navflash')
         state.navEl = target
+        ccount.textContent = pos + 1 + '/' + anchors.length
+        ccount.title = ZH
+          ? `第 ${pos + 1} 处改动，共 ${anchors.length} 处`
+          : `Change ${pos + 1} of ${anchors.length}`
+        ccount.hidden = false
       }
 
       $('prevChange').onclick = () => gotoChange(-1)
