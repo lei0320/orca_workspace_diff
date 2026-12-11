@@ -1357,6 +1357,9 @@
             noTerminal: '当前聊天没有可写入的终端，已复制 — 粘贴到输入框（⌘V）',
             collapseFile: '折叠/展开该文件',
             binary: '二进制文件 — 无文本 diff',
+            noCommit: '这个提交没有改动该文件。',
+            noBlame: '这一行没有记录归属。',
+            outsideWorkspace: '该文件在工作区之外。',
             noTextChanges: '此文件没有文本改动',
             truncated: 'Diff 过大，已截断，仅显示部分。',
             renamedFrom: '改自'
@@ -1443,6 +1446,9 @@
             noTerminal: 'This chat has no writable terminal, so the block was copied — paste it into the input.',
             collapseFile: 'Collapse or expand this file',
             binary: 'Binary file — no text diff',
+            noCommit: 'This commit does not touch the file.',
+            noBlame: 'No blame for this line.',
+            outsideWorkspace: 'That file is outside the workspace.',
             noTextChanges: 'No text changes in this file',
             truncated: 'Diff truncated — too large for one view.',
             renamedFrom: 'from'
@@ -1463,6 +1469,9 @@
         stale: 'stale',
         nothing: 'nothing',
         no_ref: 'noRef',
+        no_commit: 'noCommit',
+        no_blame: 'noBlame',
+        outside_workspace: 'outsideWorkspace',
         restore_failed: 'restoreFailed',
         binary: 'binary'
       }
@@ -1529,7 +1538,9 @@
         words: localStorage.getItem('wd-words') !== '0',
         // GitLens-style content search over the rendered rows.
         search: '',
+        // Built-row marks (CDP harness reads them) and the worker's full hit list for jumps.
         hits: [],
+        hitList: [],
         hitCur: -1,
         // The status filter: '' shows every kind, else the single kind picked.
         status: '',
@@ -1806,7 +1817,7 @@
         table.append(colgroup, tbody)
         // A commit-diff view has no expand bands: gap lines would come from the worktree, not
         // that commit, so the bands would lie.
-        const bands = !key.includes('\u0001')
+        const bands = !FK.other(key)
         const totalRows = file.hunks.reduce((sum, hunk) => sum + hunk.rows.length, 0)
         // Big files paint in slabs: the first ~900 rows now, the rest when the marker row
         // comes near the viewport. Rows a diff never scrolls to are never built at all.
@@ -1889,9 +1900,20 @@
 
       // Cached diffs are keyed by repository + path, so re-rendering (filter, repo chip,
       // layout switch) never re-asks the worker for a file it already has.
-      function fileKey(entry) {
-        return entry.root + '\u0000' + entry.file.path
+      // A row key names its view: worktree, commit, or stash. Only these build one.
+      const FK = {
+        worktree: (root, path) => root + '\u0000' + path,
+        commit: (base, hash) => base + '\u0001c' + hash,
+        stash: (root, ref, path) => root + '\u0001s' + ref + '\u0001' + path,
+        /** The worktree key a commit/stash view was opened from. */
+        base: (key) => key.split('\u0001')[0],
+        /** Anything but a worktree view: commit and stash rows alike. */
+        other: (key) => key.includes('\u0001')
       }
+      const fileKey = (entry) => FK.worktree(entry.root, entry.file.path)
+      // The pure helpers a unit test drives without a browser (src/panel.test.ts); the frame
+      // is its own sandbox, so this hands out nothing the page cannot already see.
+      window.__wdPure = { FK, rowId }
 
       // A stored diff a reader has already gone through: the stamps live in localStorage.
       function readViewed() {
@@ -2115,7 +2137,7 @@
 
       function fillBody(body, answer, key) {
         body.textContent = ''
-        if (answer.error) return body.append(el('div', 'note', answer.error))
+        if (answer.error) return body.append(el('div', 'note', localize(answer.error)))
         body.append(diffTable(answer.file, key))
         if (answer.truncated) body.append(el('div', 'note', L.truncated))
         settle()
@@ -2131,15 +2153,16 @@
           const answer = state.loaded[key]
           if (answer) fillBody(section.querySelector('.body'), answer, key)
         } else if (st.commit) {
-          const answer = state.loaded[key + '\u0001c' + st.commit]
+          const answer = state.loaded[FK.commit(key, st.commit)]
           if (answer) drawCommit(key, section, st.commit, answer)
         }
         // a history list needs no re-render: it is layout- and words-insensitive
         scheduleSearch()
       }
 
-      // GitLens-style content search over the rendered rows: marks every match, Enter walks them.
-      // Marks live in the DOM, so any re-render re-applies them via scheduleSearch.
+      // GitLens-style content search: the worker counts and locates every match, so Enter can
+      // reach a row no slab has built yet; marks only land on rows that are (a re-render calls
+      // scheduleSearch to paint them again).
       let searchTimer = 0
       function scheduleSearch() {
         clearTimeout(searchTimer)
@@ -2218,73 +2241,83 @@
         }
       }
 
-      function applySearch() {
-        // A re-render destroyed the marks, but not the reader's place: remember the row.
-        const prevRow = state.hits[state.hitCur]?.closest('tr')
-        const prevAt = prevRow ? prevRow.dataset.key + '\u0001' + prevRow.dataset.row : ''
+      // The worker holds every row, so the count and the jump targets come from it; marking
+      // stays a DOM pass over the rows that are built, and a jump builds its own row.
+      async function applySearch() {
+        const prevRow = state.hitList[state.hitCur]
         clearHits()
-        const q = state.search.trim().toLowerCase()
-        if (q) flushAll()
-        let count = 0
-        if (q) {
-          for (const pane of document.querySelectorAll('#diff td.code')) {
-            if (count >= 500) break
-            // One string per pane, so a match may cross the token spans highlighting cut.
-            const nodes = []
-            const parts = []
-            let total = 0
-            const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT)
-            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-              nodes.push({ node: n, start: total })
-              parts.push(n.nodeValue)
-              total += n.nodeValue.length
-            }
-            const low = parts.join('').toLowerCase()
-            const spans = []
-            let idx = low.indexOf(q)
-            while (idx >= 0 && count < 500) {
-              spans.push([idx, idx + q.length])
-              count++
-              idx = low.indexOf(q, idx + q.length)
-            }
-            if (spans.length) wrapMatches(nodes, spans)
-          }
+        const q = state.search.trim()
+        state.hits = []
+        if (!q) {
+          state.hitList = []
+          state.hitCur = -1
+          $('scount').hidden = true
+          return
         }
-        state.hits = [...document.querySelectorAll('#diff mark.hit')]
-        // A match that crossed a token boundary became several marks, so the marks are the
-        // honest count of what Enter can stop on.
-        const total = state.hits.length
-        state.hitCur = -1
-        if (prevAt) {
-          const at = state.hits.findIndex((hit) => {
-            const tr = hit.closest('tr')
-            return tr && tr.dataset.key + '\u0001' + tr.dataset.row === prevAt
-          })
-          if (at >= 0) state.hitCur = at
-        }
-        state.hits.forEach((hit, i) => hit.classList.toggle('cur', i === state.hitCur))
+        const answer = await api.plugin.request('diff.search', { gen: state.gen, q })
+        if (q !== state.search.trim()) return
+        if (answer.stale) return rerender()
+        state.hitList = answer.hits || []
+        state.hitCur = prevRow ? state.hitList.findIndex((hit) => hit.id === prevRow.id && hit.path === prevRow.path && hit.root === prevRow.root) : -1
+        markBuilt(q.toLowerCase())
         const scount = $('scount')
-        scount.hidden = !q
-        scount.textContent = !q
-          ? ''
-          : count >= 500
-            ? '500+'
-            : total
-              ? state.hitCur >= 0 ? state.hitCur + 1 + '/' + total : '0/' + total
-              : L.searchNone
+        scount.hidden = false
+        const total = answer.total || 0
+        scount.textContent = !total ? L.searchNone : total > state.hitList.length ? state.hitList.length + '+' : total
       }
 
-      function gotoHit(step) {
-        const hits = state.hits
+      /** Marks the matches in the rows already rendered (a shrunk or filtered view). */
+      function markBuilt(q) {
+        let count = 0
+        for (const pane of document.querySelectorAll('#diff td.code')) {
+          if (count >= 500) break
+          // One string per pane, so a match may cross the token spans highlighting cut.
+          const nodes = []
+          const parts = []
+          let total = 0
+          const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT)
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            nodes.push({ node: n, start: total })
+            parts.push(n.nodeValue)
+            total += n.nodeValue.length
+          }
+          const low = parts.join('').toLowerCase()
+          const spans = []
+          let idx = low.indexOf(q)
+          while (idx >= 0 && count < 500) {
+            spans.push([idx, idx + q.length])
+            count++
+            idx = low.indexOf(q, idx + q.length)
+          }
+          if (spans.length) wrapMatches(nodes, spans)
+        }
+        state.hits = [...document.querySelectorAll('#diff mark.hit')]
+      }
+
+      async function gotoHit(step) {
+        const hits = state.hitList
         if (!hits.length) return
         state.hitCur = (state.hitCur + step + hits.length) % hits.length
         const hit = hits[state.hitCur]
-        for (const h of hits) h.classList.toggle('cur', h === hit)
-        // A jump into a folded file opens it, or the mark would scroll nowhere.
-        const section = hit.closest('section.file')
-        if (section?.classList.contains('collapsed')) setCollapsed(section, false, true)
-        hit.scrollIntoView({ block: 'center' })
-        $('scount').textContent = (state.hitCur + 1) + '/' + hits.length
+        const section = state.sections.get(FK.worktree(hit.root, hit.path))
+        if (section) {
+          if (section.classList.contains('collapsed')) setCollapsed(section, false, true)
+          // The row may sit past the built slab; render slabs until it exists.
+          const table = section.querySelector('table.split, table.inline')
+          let row = section.querySelector('tr[data-row="' + hit.id + '"]')
+          let guard = 0
+          while (!row && table && table.__chunk && guard++ < 200) {
+            table.__chunk()
+            row = section.querySelector('tr[data-row="' + hit.id + '"]')
+          }
+          markBuilt(state.search.trim().toLowerCase())
+          if (row) {
+            const mark = row.querySelector('mark.hit')
+            if (mark) mark.classList.add('cur')
+            row.scrollIntoView({ block: 'center' })
+          }
+        }
+        $('scount').textContent = (state.hitCur + 1) + '/' + (hits.length || 1)
       }
 
       async function loadFile(entry, key, index, token) {
@@ -2317,7 +2350,7 @@
           state.hist.delete(key)
           btn.classList.remove('on')
           // A pick made in a commit diff belongs to a view that is closing.
-          for (const hk of [...state.sel.keys()]) if (hk.startsWith(key + '\u0001')) state.sel.delete(hk)
+          for (const hk of [...state.sel.keys()]) if (hk === key || FK.base(hk) === key) state.sel.delete(hk)
           const answer = state.loaded[key]
           if (answer) fillBody(body, answer, key)
           else {
@@ -2407,7 +2440,7 @@
         const body = section.querySelector('.body')
         if (!st || !body) return
         st.commit = hash
-        const hkey = key + '\u0001c' + hash
+        const hkey = FK.commit(key, hash)
         body.textContent = ''
         let answer = state.loaded[hkey]
         if (!answer) {
@@ -2441,7 +2474,7 @@
 
       function drawCommit(key, section, hash, answer) {
         const body = section.querySelector('.body')
-        const hkey = key + '\u0001c' + hash
+        const hkey = FK.commit(key, hash)
         body.textContent = ''
         const back = el('button', 'chip', '\u2190 ' + L.histBack)
         back.type = 'button'
@@ -2537,7 +2570,7 @@
         list.hidden = true
         const pane = el('div', 'stashtail')
         card.append(pane)
-        const skey = repo.path + '\u0001s' + stash.ref + '\u0001' + file.path
+        const skey = FK.stash(repo.path, stash.ref, file.path)
         let answer = state.loaded[skey]
         pane.append(el('div', 'note', L.loadingFile))
         try {
@@ -2930,7 +2963,7 @@
         for (const key of Object.keys(state.loaded)) {
           // A commit or stash view is keyed by suffix; its rows are not the worktree's, so
           // a whitespace toggle must not overwrite them with worktree answers.
-          if (key.includes('\u0001')) continue
+          if (FK.other(key)) continue
           const section = state.sections.get(key)
           const body = section ? section.querySelector('.body') : null
           if (!body) {
@@ -2979,7 +3012,7 @@
       }
       // One pending hover per row *and* side: crossing a split row re-anchors the tooltip.
       function showBlame(pend, tr, key, row, side) {
-        if (key.includes('\u0001')) return // a commit-diff row's numbers are not the worktree's
+        if (FK.other(key)) return // a commit-diff row's numbers are not the worktree's
         const line = (side === 'old' ? row.left ?? row.right : row.right ?? row.left)?.n
         const meta = state.meta.get(key)
         if (!line || !meta) return
@@ -3048,7 +3081,7 @@
       // Rows of a worktree view that a revert can touch: a commit or stash row is numbered
       // for its own diff, and a context row has nothing to undo.
       function revertableIds(key) {
-        if (state.stashView || key.includes('\u0001')) return []
+        if (state.stashView || FK.other(key)) return []
         const rows = state.rows.get(key) || new Map()
         const out = []
         for (const id of picked(key)) {
@@ -3426,7 +3459,7 @@
         sTimer = setTimeout(() => {
           state.search = value
           applySearch()
-          // Matches only exist in rows that are on screen, so a search fills the diff faster.
+          // Marks land on built rows, so a search widens the loading queue.
           pump()
         }, 180)
       })

@@ -26,6 +26,16 @@ export type FileDiff = {
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/
 const MAX_CELL = 500
 
+/** The view cut this cell's text at MAX_CELL: display is fine, a write must not use it. */
+export function cellCut(cellText: string): boolean {
+  return cellText.length === MAX_CELL + 1 && cellText.endsWith('…')
+}
+
+/** A cut cell still identifies its line: the file's text starts with what the cell shows. */
+export function cellMatches(text: string, cellText: string): boolean {
+  return text === cellText || (cellCut(cellText) && text.startsWith(cellText.slice(0, -1)))
+}
+
 function cell(n: number, text: string, kind: Cell['kind']): Cell {
   return { n, text: text.length > MAX_CELL ? `${text.slice(0, MAX_CELL)}…` : text, kind }
 }
@@ -176,6 +186,11 @@ export function parseDiff(text: string): FileDiff[] {
   }
   flush()
   return files.filter((f) => f.path)
+}
+
+/** A row's identity inside its file: stable across re-renders and layout switches. */
+export function rowId(row: Row): string {
+  return (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '')
 }
 
 /** A file git has never seen, shown the way GitHub shows an added file. */

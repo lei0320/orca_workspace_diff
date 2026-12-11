@@ -7,8 +7,9 @@ import { watch, type FSWatcher } from 'node:fs'
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { basename, join, relative, resolve } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { addedFileDiff, formatSelection, parseDiff, type BlameAnswer, type ContextAnswer, type FileDiff, type Row, type Selection } from './diff'
+import { addedFileDiff, formatSelection, parseDiff, rowId, type BlameAnswer, type ContextAnswer, type FileDiff, type Row, type Selection } from './diff'
 import { decorateFile } from './highlight'
+import { planRevert } from './revert'
 
 // Orca's frames cannot write the system clipboard, and a chat's composer is not plugin-reachable,
 // so the worker puts the block there itself: pbcopy on macOS, clip on Windows, wl-copy/xclip on Linux.
@@ -408,7 +409,6 @@ async function bounded(file: FileDiff, root: string, path: string, tail = true):
 
 /** A row's id in the panel (`oldN-newN`): the same string the picker keeps, so a request
  *  names rows the worker already has instead of shipping their text back. */
-const rowId = (row: Row) => (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '')
 const stripCr = (line: string) => line.replace(/\r$/, '')
 
 // The bytes each write replaced, newest last: one undo step puts back the latest write, so a
@@ -464,53 +464,23 @@ async function revertRows(root: string, path: string, file: FileDiff, ids: strin
   const finalNewline = body.length > 1 && body[body.length - 1] === ''
   if (finalNewline) body.pop()
 
-  const want = new Set(ids)
   const rows = file.hunks.flatMap((hunk) => hunk.rows)
-  const drop = new Set<number>()
-  const put = new Map<number, string[]>()
-  let removed = 0
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]
-    if (!want.has(rowId(row))) continue
-    if (row.right?.kind === 'add') {
-      const at = row.right.n - 1
-      if (stripCr(body[at] ?? '') !== row.right.text) return { error: 'stale' }
-      drop.add(at)
-      removed++
-    }
-    // A paired del+add row is one pick: the deleted line replaces the added one in place.
-    if (row.left?.kind === 'del') {
-      let at = body.length
-      let expect: string | null = null
-      for (let j = i + 1; j < rows.length; j++) {
-        const right = rows[j].right
-        if (!right) continue
-        at = right.n - 1
-        expect = right.text
-        break
-      }
-      // The line that still follows the gap is the drift gate for a line coming back.
-      if (expect !== null && stripCr(body[at] ?? '\u0000') !== expect) return { error: 'stale' }
-      put.set(at, [...(put.get(at) ?? []), row.left.text + cr])
-    }
+  let plan = planRevert(rows, ids, body, cr)
+  // A line the view had to cut comes back from HEAD whole; a truncated line must never be written.
+  if ('needsHead' in plan) {
+    const out = await git(root, ['show', 'HEAD:' + path])
+    const head = out.code === 0 ? out.stdout.split('\n') : []
+    const whole = new Map(plan.needsHead.map((n: number) => [n, head[n - 1] ?? '']))
+    plan = planRevert(rows, ids, body, cr, whole)
   }
-  if (!drop.size && !put.size) return { error: 'nothing' }
+  if ('error' in plan) return { error: plan.error }
+  if (!('out' in plan)) return { error: 'stale' }
 
-  const out: string[] = []
-  let restored = 0
-  for (let i = 0; i <= body.length; i++) {
-    const back = put.get(i)
-    if (back) {
-      out.push(...back)
-      restored += back.length
-    }
-    if (i < body.length && !drop.has(i)) out.push(body[i])
-  }
   await backup(root, path, bytes)
-  const next = Buffer.from(out.join('\n') + (finalNewline ? '\n' : ''), 'utf8')
+  const next = Buffer.from(plan.out.join('\n') + (finalNewline ? '\n' : ''), 'utf8')
   await writeFile(full, next)
   pushUndo({ file: full, bytes, wrote: next })
-  return { ok: true, removed, restored }
+  return { ok: true, removed: plan.removed, restored: plan.restored }
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -599,6 +569,40 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     await decorateFile(cached)
     return bounded(cached, root, path)
+  })
+
+  // ⌘F over the rows the worker already parsed: the panel gets where a match is, so it can
+  // build just the row a jump lands on instead of every row of every file.
+  orca.panels.handle('diff.search', async (payload) => {
+    const { gen, q } = (payload ?? {}) as { gen?: number; q?: string }
+    if (gen !== cache.gen) return { stale: true }
+    const needle = String(q ?? '').trim().toLowerCase()
+    if (!needle) return { total: 0, files: 0, hits: [] }
+    const hits: { root: string; path: string; hunk: number; row: number; id: string }[] = []
+    let total = 0
+    for (const [root, files] of cache.repos) {
+      for (const file of files) {
+        if (file.binary) continue
+        file.hunks.forEach((hunk, hi) => {
+          hunk.rows.forEach((row, ri) => {
+            const texts = row.left && row.right && row.left.text === row.right.text
+              ? [row.left.text]
+              : [row.left?.text ?? '', row.right?.text ?? '']
+            let seen = 0
+            for (const text of texts) {
+              const low = text.toLowerCase()
+              for (let at = low.indexOf(needle); at >= 0; at = low.indexOf(needle, at + needle.length)) seen++
+            }
+            if (!seen) return
+            total += seen
+            if (hits.length < 500) {
+              hits.push({ root, path: file.path, hunk: hi, row: ri, id: (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '') })
+            }
+          })
+        })
+      }
+    }
+    return { total, files: new Set(hits.map((hit) => hit.root + '\u0000' + hit.path)).size, hits }
   })
 
   orca.panels.handle('diff.context', async ({ gen, root, path, from, count, side }) => {

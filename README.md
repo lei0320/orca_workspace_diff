@@ -31,7 +31,7 @@ An Orca workspace is often several repositories at once (services, apps, a vendo
 - **Multi-repository.** Filter chips per repository, named by their path inside the workspace (`services/api` vs `apps/api`), `A`/`M`/`D`/`R` badges per file, per-file `+N −N` and a five-block diffstat.
 - **Folder tree** with a per-status filter, plus a plain file list when you prefer it.
 - **Viewed marks** (GitHub's checkbox) that auto-fold the file, survive a refresh, and clear themselves when the file changes again.
-- **Content search** with a match counter and next/previous jumps, working in both layouts.
+- **Content search** in both layouts: the worker counts every match, so the counter is the whole diff's and a jump reaches a row no slab has built yet.
 - **Per-line blame hover**, anchored under the side you point at, with the commit hash as a link into the file's history.
 - **File history** — the commits that touched the file, each one viewable as a diff.
 - **Stash list** (GitLens style) with per-file diffs out of the stash.

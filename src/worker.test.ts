@@ -400,6 +400,35 @@ test('expanding a gap whose sides drifted reads the old text from HEAD', async (
   await worker.deactivate()
 })
 
+test('a picked line longer than the view keeps its cell cut, and still reverts', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
+  const long = 'const x = ' + 'a'.repeat(700)
+  const dir = repo(join(root, 'long'), { 'l.ts': long + '\nkeep\n' })
+  writeFileSync(join(dir.path, 'l.ts'), long + ' changed\nkeep\n')
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': {
+        workspaces: [{ id: 'w1', kind: 'worktree', name: 'demo', path: root, branch: 'main', hostId: null }],
+        truncated: false
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const snap = await worker.request('diff.load')
+  const answer = await worker.request('diff.file', { gen: snap.gen, root: dir.path, path: 'l.ts' })
+  const rows = answer.file?.hunks.flatMap((hunk) => hunk.rows) ?? []
+  const pair = rows.find((row) => row.left?.kind === 'del' && row.right?.kind === 'add')
+  assert.ok(pair?.right, 'the replaced line is a del+add pair')
+  assert.ok(pair.right.text.length === 501 && pair.right.text.endsWith('…'), 'the cell carries the cut')
+  // The drift gate compares against the file, which still holds the whole line.
+  const id = (pair.left ? pair.left.n : '') + '-' + (pair.right ? pair.right.n : '')
+  const back = await worker.request('diff.revert', { gen: snap.gen, root: dir.path, path: 'l.ts', ids: [id] })
+  assert.equal(back.ok, true)
+  assert.equal(readFileSync(join(dir.path, 'l.ts'), 'utf8'), long + '\nkeep\n')
+  await worker.deactivate()
+})
+
 test('reverts picked rows in one write, undoes it, and restores the whole file', async () => {
   const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
   const dir = repo(join(root, 'app'), { 'a.ts': 'one\ntwo\nthree\nfour\n' })
