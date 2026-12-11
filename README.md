@@ -89,7 +89,7 @@ The plugin runs as a `trusted-worker`: its own Node.js process on the Orca host,
 | `terminal:send` | Type a selected block into an agent terminal (never submits it) |
 | `workspace:write` | Open a file in Orca's editor, resolve workspace paths |
 
-It never writes to your repositories: every git call is read-only (`diff`, `show`, `log`, `blame`, `stash show`, `status`, `ls-files`).
+Every git call is read-only (`diff`, `show`, `log`, `blame`, `stash show`, `status`, `ls-files`). Two buttons do write files — "撤销这些行" and "退回 HEAD 版本" — and each is a single write to one file, armed by a second click and undoable from the same place.
 
 ## How it works
 
@@ -98,7 +98,10 @@ src/worker.ts     trusted-worker: runs git, walks the workspace, watches files,
                   parses diffs, highlights lines, answers panel requests
 src/diff.ts       pure unified-diff -> split-row parser (no I/O, no DOM)
 src/highlight.ts  Shiki setup: one highlighter, both themes, per-line tokens
-src/panel.html    the whole UI: one file, no build step, no framework
+src/panel.html    the UI's markup and CSS
+src/panel/        the page script as ES modules, no build step: main.js (DOM and events),
+                  keys.ts (row keys, error text), gaps.ts (expand bands, hunk headers),
+                  stats.ts (diffstat, summary line) — the three .ts ones are unit tested
 src/vendor/       shiki.js, jsdiff.cjs, their type shims
 ```
 

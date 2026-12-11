@@ -89,7 +89,7 @@ orca plugin dev load .
 | `terminal:send` | 把选中的代码块打进 agent 终端（从不回车提交） |
 | `workspace:write` | 在 Orca 编辑器里打开文件、解析工作区路径 |
 
-它**不会**写你的仓库：所有 git 调用都是只读的（`diff`、`show`、`log`、`blame`、`stash show`、`status`、`ls-files`）。
+所有 git 调用都是只读的（`diff`、`show`、`log`、`blame`、`stash show`、`status`、`ls-files`）。只有两个按钮会写文件 ——「撤销这些行」和「退回 HEAD 版本」—— 每次只写一个文件，要二次确认，并可在同一处撤销。
 
 ## 实现
 
@@ -98,7 +98,9 @@ src/worker.ts     trusted-worker：跑 git、遍历工作区、监听文件、
                   解析 diff、逐行高亮、应答面板请求
 src/diff.ts       纯 unified-diff → 双列行的解析器（无 I/O、无 DOM）
 src/highlight.ts  Shiki 初始化：一个 highlighter、两套主题、逐行 token
-src/panel.html    整个 UI：单文件、无构建、无框架
+src/panel.html    UI 的标记与样式
+src/panel/        页面脚本，ES 模块、无构建：main.js（DOM 与事件）、keys.ts（行键、错误文案）、
+                  gaps.ts（展开带、hunk 头）、stats.ts（diffstat、汇总行）—— 三个 .ts 都有单测
 src/vendor/       shiki.js、jsdiff.cjs 及其类型声明
 ```
 

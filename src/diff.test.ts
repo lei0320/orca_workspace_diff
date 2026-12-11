@@ -123,3 +123,14 @@ test('formatSelection writes one block per file, without a repo when there is no
   assert.ok(text.includes('```diff\na.ts\n'))
   assert.ok(text.includes('```diff\nb.ts\n'))
 })
+
+test('the viewed stamp follows the text, not the counts', () => {
+  // Same file, same +1 −1, different word: the tick must fall off (counts alone kept it).
+  const one = parseDiff('diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-let a = 1\n+let a = 2\n')[0]
+  const two = parseDiff('diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-let a = 1\n+let a = 3\n')[0]
+  assert.deepEqual([one.additions, one.deletions], [two.additions, two.deletions])
+  assert.notEqual(one.stamp, two.stamp)
+  // The same diff parsed twice is the same stamp, so a reload keeps the tick.
+  const again = parseDiff('diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-let a = 1\n+let a = 2\n')[0]
+  assert.equal(one.stamp, again.stamp)
+})

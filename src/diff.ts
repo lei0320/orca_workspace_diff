@@ -21,6 +21,8 @@ export type FileDiff = {
   hunks: Hunk[]
   /** Lines below the last hunk (old side): the tail an Expand band can still reveal. */
   after?: number
+  /** Content fingerprint for the "Viewed" mark: counts alone miss an edit of equal size. */
+  stamp?: string
 }
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/
@@ -185,7 +187,27 @@ export function parseDiff(text: string): FileDiff[] {
     }
   }
   flush()
-  return files.filter((f) => f.path)
+  return files.filter((f) => f.path).map((f) => ({ ...f, stamp: fileStamp(f) }))
+}
+
+/** FNV-1a over the rows: cheap, stable, and it moves when any line does. */
+export function fileStamp(file: FileDiff): string {
+  let hash = 0x811c9dc5
+  const feed = (text: string): void => {
+    for (let i = 0; i < text.length; i++) {
+      hash ^= text.charCodeAt(i)
+      hash = Math.imul(hash, 0x01000193) >>> 0
+    }
+  }
+  for (const hunk of file.hunks) {
+    for (const row of hunk.rows) {
+      feed(row.left ? row.left.kind + row.left.text : '')
+      feed('\u0000')
+      feed(row.right ? row.right.kind + row.right.text : '')
+      feed('\u0001')
+    }
+  }
+  return hash.toString(36)
 }
 
 /** A row's identity inside its file: stable across re-renders and layout switches. */
@@ -198,7 +220,7 @@ export function addedFileDiff(path: string, text: string): FileDiff {
   const lines = text.split('\n')
   if (lines.length && lines[lines.length - 1] === '') lines.pop()
   const rows: Row[] = lines.map((line, i) => ({ left: null, right: cell(i + 1, line.replace(/\r$/, ''), 'add') }))
-  return {
+  const file: FileDiff = {
     path,
     status: 'A',
     binary: false,
@@ -206,6 +228,7 @@ export function addedFileDiff(path: string, text: string): FileDiff {
     deletions: 0,
     hunks: rows.length ? [{ header: `@@ -0,0 +1,${rows.length} @@`, rows }] : []
   }
+  return { ...file, stamp: fileStamp(file) }
 }
 
 /** A run of rows a person picked in the panel, as the chat should read them. */

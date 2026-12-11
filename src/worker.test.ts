@@ -182,6 +182,7 @@ test('lists every changed repository of the workspace, then one file of it', asy
     ]
   )
   assert.ok(stashes.stashes?.[0].when > 0)
+
   // The non-ASCII path opens: it must be the decoded name, not git's C-style escape.
   const stashZh = await worker.request('diff.stash', {
     gen: stashSnap.gen,
@@ -203,6 +204,22 @@ test('lists every changed repository of the workspace, then one file of it', asy
   assert.equal(stashStale.stale, true)
   const stashBad = await worker.request('diff.stash', { gen: stashSnap.gen, root: stashRepo.path, path: 's.ts', ref: 'HEAD; rm -rf' })
   assert.equal(stashBad.error, 'no_stash')
+
+
+  // A rename that also edits keeps its counts: -z numstat puts the counts on their own record
+  // and the two paths on the records after it, so "rest.length === 1" alone read +0 −0.
+  const renamed = repo(join(root, 'stash-rename'), { 'r.ts': 'a\nb\nc\nd\ne\nf\ng\nh\n' })
+  const renamedRun = (...args: string[]) => execFileSync('git', args, { cwd: renamed.path, stdio: 'pipe' })
+  renamedRun('mv', 'r.ts', 'r2.ts')
+  writeFileSync(join(renamed.path, 'r2.ts'), 'a\nb\nc\nd\ne\nf\ng\nh\nNEW\n')
+  renamedRun('add', 'r2.ts')
+  renamedRun('stash', 'push', '-q', '-m', 'wip: rename with edit')
+  const renamedSnap = await worker.request('diff.load')
+  const renamedStashes = await worker.request('diff.stashes', { gen: renamedSnap.gen, root: renamed.path })
+  assert.deepEqual(
+    renamedStashes.stashes?.[0]?.files.map((f) => [f.path, f.status, f.additions, f.deletions]),
+    [['r2.ts', 'M', 1, 0]]
+  )
 
 
   // The header's "Open in editor": the worker forwards the absolute path to Orca's editor.
@@ -397,6 +414,45 @@ test('expanding a gap whose sides drifted reads the old text from HEAD', async (
   const noOld = await worker.request('diff.context', { gen: snap.gen, root: shift.path, path: 'fresh.ts', from: 1, count: 1, side: 'old' })
   assert.deepEqual(noOld.lines, [])
 
+  await worker.deactivate()
+})
+
+// ⌘F counts every match; only the jump list is capped, and a file with more matches than the
+// cap must still count as one file (it used to be dropped from the file count entirely).
+test('the search counts files over every match, not over the 500 kept hits', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
+  const many = repo(join(root, 'many'), { 'a.txt': 'x\n' })
+  writeFileSync(join(many.path, 'a.txt'), Array.from({ length: 700 }, (_, i) => 'hit ' + i).join('\n') + '\n')
+  writeFileSync(join(many.path, 'b.txt'), 'hit once\n')
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': {
+        workspaces: [{ id: 'w1', kind: 'worktree', name: 'demo', path: root, branch: 'main', hostId: null }],
+        truncated: false
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const snap = await worker.request('diff.load')
+  const found = (await worker.request('diff.search', { gen: snap.gen, q: 'hit' })) as {
+    total: number
+    files: number
+    hits: unknown[]
+    capped: boolean
+  }
+  assert.equal(found.total, 701)
+  assert.equal(found.files, 2)
+  assert.equal(found.hits.length, 500)
+  assert.equal(found.capped, true)
+  // Nothing matches: no file, no hit, nothing capped.
+  const none = (await worker.request('diff.search', { gen: snap.gen, q: 'needle' })) as {
+    total: number
+    files: number
+    hits: unknown[]
+    capped: boolean
+  }
+  assert.deepEqual([none.total, none.files, none.hits.length, none.capped], [0, 0, 0, false])
   await worker.deactivate()
 })
 

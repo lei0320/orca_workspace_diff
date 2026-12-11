@@ -85,6 +85,7 @@ export type FileSummary = {
   binary: boolean
   additions: number
   deletions: number
+  stamp?: string
 }
 export type RepoSummary = { name: string; path: string; files: FileSummary[]; truncated?: boolean; error?: string }
 export type DiffSnapshot = {
@@ -94,7 +95,7 @@ export type DiffSnapshot = {
   truncated: boolean
   error?: string
 }
-export type FileAnswer = { stale?: boolean; file?: FileDiff; truncated?: boolean; error?: string }
+export type FileAnswer = { stale?: boolean; file?: FileDiff; truncated?: boolean; /** rows the size cap dropped */ cut?: number; error?: string }
 export type HistoryAnswer = { stale?: boolean; commits?: { h: string; a: string; t: number; s: string }[]; error?: string }
 export type StashAnswer = {
   stale?: boolean
@@ -387,6 +388,7 @@ async function bounded(file: FileDiff, root: string, path: string, tail = true):
   const whole = after ? { ...file, after } : file
   let used = 0
   let truncated = false
+  let cut = 0
   const hunks = []
   for (const hunk of whole.hunks) {
     const rows = []
@@ -399,15 +401,16 @@ async function bounded(file: FileDiff, root: string, path: string, tail = true):
       }
       if (used + size > MAX_ANSWER_CHARS) {
         truncated = true
-        break
+        cut += 1
+        continue
       }
       used += size
       rows.push(row)
     }
     if (rows.length) hunks.push({ header: hunk.header, rows })
-    if (truncated) break
   }
-  return { file: { ...whole, hunks }, truncated }
+  // A truncated answer drops the tail band: it would claim lines the worker is not sending.
+  return { file: { ...whole, hunks, ...(truncated ? { after: undefined } : {}) }, truncated, ...(cut ? { cut } : {}) }
 }
 
 /** A row's id in the panel (`oldN-newN`): the same string the picker keeps, so a request
@@ -607,6 +610,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const needle = String(q ?? '').trim().toLowerCase()
     if (!needle) return { total: 0, files: 0, hits: [] }
     const hits: { root: string; path: string; hunk: number; row: number; id: string }[] = []
+    const matched = new Set<string>()
     let total = 0
     for (const [root, files] of state.cache.repos) {
       for (const file of files) {
@@ -623,6 +627,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             }
             if (!seen) return
             total += seen
+            matched.add(root + '\u0000' + file.path)
             if (hits.length < 500) {
               hits.push({ root, path: file.path, hunk: hi, row: ri, id: (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '') })
             }
@@ -630,7 +635,8 @@ export default function activate(orca: OrcaWorkerApi): void {
         })
       }
     }
-    return { total, files: new Set(hits.map((hit) => hit.root + '\u0000' + hit.path)).size, hits }
+    // The file count is over every match; `hits` stops at 500 so the jump list stays small.
+    return { total, files: matched.size, hits, capped: total > hits.length }
   })
 
   orca.panels.handle('diff.context', (payload) =>
@@ -717,9 +723,18 @@ export default function activate(orca: OrcaWorkerApi): void {
         const nums = await git(root, ['stash', 'show', '--numstat', '--format=', '-z', stash.ref], 400_000)
         if (names.code !== 0 || nums.code !== 0) return
         const counts = new Map<string, { additions: number; deletions: number }>()
-        for (const rec of nums.stdout.split('\0')) {
-          const [add, del, ...rest] = rec.split('\t')
-          if (rest.length === 1) counts.set(rest[0], { additions: Number(add) || 0, deletions: Number(del) || 0 })
+        // -z numstat: "add\tdel\tpath" or, for a rename, "add\tdel\t" followed by old and new.
+        const stat = nums.stdout.split('\0')
+        for (let i = 0; i < stat.length; i++) {
+          const [add, del, path] = stat[i].split('\t')
+          const counts1 = { additions: Number(add) || 0, deletions: Number(del) || 0 }
+          if (path) {
+            counts.set(path, counts1)
+          } else if (add !== undefined && del !== undefined) {
+            const renamed = stat[i + 2]
+            if (renamed) counts.set(renamed, counts1)
+            i += 2
+          }
         }
         const recs = names.stdout.split('\0')
         for (let i = 0; i < recs.length; ) {
@@ -730,7 +745,8 @@ export default function activate(orca: OrcaWorkerApi): void {
           // modified file — a stash list has no rename badge of its own.
           if (code.startsWith('R') || code.startsWith('C')) {
             const renamed = recs[i + 2] || path
-            stash.files.push({ path: renamed, status: 'M', ...(counts.get(path) ?? { additions: 0, deletions: 0 }) })
+            const rename1 = counts.get(renamed) ?? counts.get(path) ?? { additions: 0, deletions: 0 }
+            stash.files.push({ path: renamed, status: 'M', ...rename1 })
             i += 3
             continue
           }

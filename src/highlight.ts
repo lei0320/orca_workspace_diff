@@ -31,7 +31,7 @@ import {
   yaml
 } from './vendor/shiki.js'
 import type { ShikiHighlighter, ShikiLang } from './vendor/shiki.js'
-import type { FileDiff, Tok } from './diff'
+import type { Cell, FileDiff, Tok } from './diff'
 
 const LANGS: ShikiLang[] = [
   typescript, tsx, javascript, jsx, json, python, go, rust, java, c, cpp, css, html, xml,
@@ -75,10 +75,8 @@ export function langFor(path: string): string | null {
   return BY_EXT[base.slice(dot + 1).toLowerCase()] ?? null
 }
 
-/** One line -> merged same-color runs with both themes' colors; null means plain text. */
-function tokens(hl: ShikiHighlighter, lang: string, text: string): Tok[] | null {
-  const lines = hl.codeToTokensWithThemes(text, { lang, themes: { light: githubLight, dark: githubDark } })
-  const raw = lines[0] ?? []
+/** Merged same-color runs carry both themes' colors; a single run means plain text. */
+function runs(raw: { content: string; variants: { light: { color?: string }; dark: { color?: string } } }[]): Tok[] | null {
   const out: Tok[] = []
   for (const token of raw) {
     const l = token.variants.light.color ?? ''
@@ -87,9 +85,11 @@ function tokens(hl: ShikiHighlighter, lang: string, text: string): Tok[] | null 
     if (last && last.l === l && last.d === d) last.t += token.content
     else out.push({ t: token.content, l, d })
   }
-  // A single run is the theme's default foreground: the panel already paints plain text that way.
+  // One run is the theme's default foreground: the panel already paints plain text that way.
   return out.length > 1 ? out : null
 }
+
+const THEMES = { light: githubLight, dark: githubDark }
 
 /**
  * Adds `toks` to every cell it can (changed and context rows alike) and mutates the rows in
@@ -104,24 +104,34 @@ export async function decorateFile(file: FileDiff): Promise<void> {
   if (!hl) return
   let used = 0
   for (const hunk of file.hunks) {
+    // One call per hunk, not per row: a 6000-line file would otherwise cost 6000 calls, and
+    // tokenizing the rows together keeps block comments and template strings colored right.
+    const cells: Cell[] = []
     for (const row of hunk.rows) {
-      if (used >= MAX_HL_CHARS) return
-      for (const cell of [row.left, row.right]) {
-        if (!cell || cell.toks || !cell.text) continue
-        // Context rows show the same text twice; one pass colors both columns.
-        const twin = row.left === cell ? row.right : row.left
-        if (twin && twin.text === cell.text && twin.toks) {
-          cell.toks = twin.toks
-          continue
-        }
-        try {
-          const t = tokens(hl, lang, cell.text)
-          if (t) cell.toks = t
-        } catch {
-          return // a language that will not tokenize will not for any line
-        }
-        used += cell.text.length
+      const left = row.left
+      const right = row.right
+      // A context row shows one text twice: color one column, copy to the other.
+      if (left && right && left.text === right.text && (left.toks || right.toks)) {
+        const [src, dst] = left.toks ? [left, right] : [right, left]
+        if (!dst.toks) dst.toks = src.toks
+        continue
       }
+      if (left && !left.toks && left.text) cells.push(left)
+      if (right && !right.toks && right.text) cells.push(right)
     }
+    if (!cells.length) continue
+    const block = cells.map((cell) => cell.text).join('\n')
+    if (used + block.length > MAX_HL_CHARS) return
+    used += block.length
+    let lines
+    try {
+      lines = hl.codeToTokensWithThemes(block, { lang, themes: THEMES })
+    } catch {
+      return // a language that will not tokenize will not for any line
+    }
+    cells.forEach((cell, i) => {
+      const t = runs(lines[i] ?? [])
+      if (t) cell.toks = t
+    })
   }
 }
