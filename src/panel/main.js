@@ -8,6 +8,7 @@ import { createAnswers } from './answers.ts'
 import { createSections } from './sections.ts'
 import { createStashView } from './stash.ts'
 import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
+import { createSearch } from './search.ts'
 
       // The frame installs `orca` as a global already; never redeclare that name.
       const api = window.orca
@@ -231,12 +232,8 @@ import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
         ws: localStorage.getItem('wd-ws') !== '0',
         // Word-level highlight rendering (the marks themselves ship with the rows).
         words: localStorage.getItem('wd-words') !== '0',
-        // GitLens-style content search over the rendered rows.
-        search: '',
         // Built-row marks (CDP harness reads them) and the worker's full hit list for jumps.
         hits: [],
-        hitList: [],
-        hitCur: -1,
         // The status filter: '' shows every kind, else the single kind picked.
         status: '',
         // GitHub's "Viewed" per file: key -> the diff it was read at, so an edit re-opens it.
@@ -705,49 +702,6 @@ import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
         scheduleSearch()
       }
 
-      // GitLens-style content search: the worker counts and locates every match, so Enter can
-      // reach a row no slab has built yet; marks only land on rows that are (a re-render calls
-      // scheduleSearch to paint them again).
-      let searchTimer = 0
-      function scheduleSearch() {
-        clearTimeout(searchTimer)
-        searchTimer = setTimeout(applySearch, 60)
-      }
-
-      // Splits each text node around the matches that fall inside it, so a match spanning two
-      // Shiki tokens still marks. A cross-node match becomes one mark per node: two Enter stops
-      // for one visible match, which the counter also counts.
-      function wrapMatches(nodes, spans) {
-        for (const { node, start } of nodes) {
-          const end = start + node.nodeValue.length
-          const local = []
-          for (const [s, e] of spans) {
-            const a = Math.max(s, start)
-            const b = Math.min(e, end)
-            if (a < b) local.push([a - start, b - start])
-          }
-          if (!local.length) continue
-          const text = node.nodeValue
-          const frag = document.createDocumentFragment()
-          let pos = 0
-          for (const [a, b] of local) {
-            if (a > pos) frag.append(document.createTextNode(text.slice(pos, a)))
-            frag.append(el('mark', 'hit', text.slice(a, b)))
-            pos = b
-          }
-          if (pos < text.length) frag.append(document.createTextNode(text.slice(pos)))
-          node.parentNode.replaceChild(frag, node)
-        }
-      }
-
-      function clearHits() {
-        for (const mark of document.querySelectorAll('#diff mark.hit')) {
-          const parent = mark.parentNode
-          parent.replaceChild(document.createTextNode(mark.textContent), mark)
-          parent.normalize()
-        }
-      }
-
       // A lazily built table renders its next slab when its marker row comes near the
       // viewport, so a 10,000-row diff only ever holds the rows the reader scrolled past.
       const chunkObserver = new IntersectionObserver(
@@ -788,87 +742,6 @@ import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
 
       // The worker holds every row, so the count and the jump targets come from it; marking
       // stays a DOM pass over the rows that are built, and a jump builds its own row.
-      async function applySearch() {
-        const prevRow = state.hitList[state.hitCur]
-        clearHits()
-        const q = state.search.trim()
-        if (!q) {
-          state.hitList = []
-          state.hitCur = -1
-          $('scount').hidden = true
-          return
-        }
-        const answer = await api.plugin.request('diff.search', { gen: state.gen, q })
-        if (q !== state.search.trim()) return
-        if (answer.stale) return load()
-        state.hitList = answer.hits || []
-        state.hitCur = prevRow ? state.hitList.findIndex((hit) => hit.id === prevRow.id && hit.path === prevRow.path && hit.root === prevRow.root) : -1
-        markBuilt(q.toLowerCase())
-        const scount = $('scount')
-        scount.hidden = false
-        const total = answer.total || 0
-        scount.textContent = !total ? L.searchNone : total > state.hitList.length ? state.hitList.length + '+' : total
-      }
-
-      /** Marks the matches in the rows already rendered (a shrunk or filtered view). */
-      function markPanes(panes, q, budget) {
-        let count = 0
-        for (const pane of panes) {
-          if (count >= budget) break
-          // One string per pane, so a match may cross the token spans highlighting cut.
-          const nodes = []
-          const parts = []
-          let total = 0
-          const walker = document.createTreeWalker(pane, NodeFilter.SHOW_TEXT)
-          for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-            nodes.push({ node: n, start: total })
-            parts.push(n.nodeValue)
-            total += n.nodeValue.length
-          }
-          const low = parts.join('').toLowerCase()
-          const spans = []
-          let idx = low.indexOf(q)
-          while (idx >= 0 && count < budget) {
-            spans.push([idx, idx + q.length])
-            count++
-            idx = low.indexOf(q, idx + q.length)
-          }
-          if (spans.length) wrapMatches(nodes, spans)
-        }
-        return count
-      }
-
-      function markBuilt(q) {
-        markPanes(document.querySelectorAll('#diff td.code'), q, 500)
-      }
-
-      async function gotoHit(step) {
-        const hits = state.hitList
-        if (!hits.length) return
-        state.hitCur = (state.hitCur + step + hits.length) % hits.length
-        const hit = hits[state.hitCur]
-        const section = state.sections.get(FK.worktree(hit.root, hit.path))
-        if (section) {
-          if (section.classList.contains('collapsed')) setCollapsed(section, false, true)
-          // The row may sit past the built slab; render slabs until it exists.
-          const table = section.querySelector('table.split, table.inline')
-          let row = section.querySelector('tr[data-row="' + hit.id + '"]')
-          let guard = 0
-          while (!row && table && table.__chunk && guard++ < 200) {
-            table.__chunk()
-            row = section.querySelector('tr[data-row="' + hit.id + '"]')
-          }
-          // Only the landing row needs its marks now: re-scanning every built cell per
-          // keystroke is what the worker-side count was meant to spare.
-          if (row) {
-            markPanes(row.querySelectorAll('td.code'), state.search.trim().toLowerCase(), 20)
-            const mark = row.querySelector('mark.hit')
-            if (mark) mark.classList.add('cur')
-            row.scrollIntoView({ block: 'center' })
-          }
-        }
-        $('scount').textContent = (state.hitCur + 1) + '/' + (hits.length || 1)
-      }
 
       function fileJob(entry, key) {
         return { key, entry }
@@ -1022,6 +895,12 @@ import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
         scheduleSearch()
       }
 
+      // Search is read by the answers queue (its width) before either is built.
+      const search = createSearch({ api, L, state, $, el, setCollapsed, load, FK })
+      const scheduleSearch = () => search.schedule()
+      const gotoHit = (step) => search.jump(step)
+      const applySearch = () => search.apply()
+
       // The stash view lives in stash.ts: the list per repository, then one file's diff.
       const { renderStashes } = createStashView({
         api, L, ZH, state, $, el, localize, diffTable, cutNote, scheduleSearch, load,
@@ -1061,7 +940,7 @@ import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
           if (target != null && document.scrollingElement) document.scrollingElement.scrollTop = target
         },
         // A search wants every file's rows, so it loads wider than the idle two at a time.
-        width: () => (state.search.trim() ? 6 : 2)
+        width: () => (search.has() ? 6 : 2)
       })
 
       function renderEmpty(title, detail) {
@@ -1973,7 +1852,7 @@ import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
       $('sbtn').onclick = () => {
         const open = $('sinput').hidden
         $('sinput').hidden = !open
-        $('scount').hidden = !open || !state.search.trim()
+        $('scount').hidden = !open || !search.has()
         $('sbtn').classList.toggle('on', open)
         if (open) $('sinput').focus()
       }
@@ -1982,7 +1861,7 @@ import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
         const value = event.target.value
         clearTimeout(sTimer)
         sTimer = setTimeout(() => {
-          state.search = value
+          search.set(value)
           applySearch()
           // Marks land on built rows, so a search widens the loading queue.
           state.answers.kick()
@@ -2002,9 +1881,9 @@ import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
           gotoHit(event.shiftKey ? -1 : 1)
         } else if (event.key === 'Escape') {
           event.stopPropagation()
-          if (state.search.trim()) {
+          if (search.has()) {
             $('sinput').value = ''
-            state.search = ''
+            search.set('')
             applySearch()
           } else {
             $('sinput').hidden = true
