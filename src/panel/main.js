@@ -5,6 +5,8 @@ import { ERRORS, FK, errorText, rowId } from './keys.ts'
 import { gapBefore, gluedToPrev, hunkHeader } from './gaps.ts'
 import { statBlocks, summaryText } from './stats.ts'
 import { createAnswers } from './answers.ts'
+import { createSections } from './sections.ts'
+import { createStashView } from './stash.ts'
 
       // The frame installs `orca` as a global already; never redeclare that name.
       const api = window.orca
@@ -682,136 +684,13 @@ import { createAnswers } from './answers.ts'
         }
       }
 
-      function fileSection(entry, index, multi) {
-        const file = entry.file
-        const key = fileKey(entry)
-        const section = el('section', 'file')
-        section.id = 'file-' + index
-        section.dataset.key = key
-        const head = el('div', 'fhead')
-        head.title = L.collapseFile
-        head.setAttribute('role', 'button')
-        head.setAttribute('tabindex', '0')
-        head.setAttribute('aria-expanded', 'true')
-        head.onclick = () => toggleSection(section)
-        head.onkeydown = (event) => {
-          if (event.target !== head) return // a button inside the header keeps its own keys
-          if (event.key !== 'Enter' && event.key !== ' ') return
-          event.preventDefault()
-          toggleSection(section)
-        }
-        const chev = el('span', 'chev', '')
-        chev.innerHTML = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3.14598 5.85423L7.64598 10.3542C7.84098 10.5492 8.15798 10.5492 8.35298 10.3542L12.853 5.85423C13.048 5.65923 13.048 5.34223 12.853 5.14723C12.658 4.95223 12.341 4.95223 12.146 5.14723L7.99998 9.29323L3.85398 5.14723C3.65898 4.95223 3.34198 4.95223 3.14698 5.14723C2.95198 5.34223 2.95098 5.65923 3.14598 5.85423Z"/></svg>'
-        head.append(chev, el('span', 'badge st-' + file.status, file.status))
-        head.append(el('span', 'fpath', multi ? entry.repo + '/' + file.path : file.path))
-        if (file.oldPath) head.append(el('span', 'oldpath', L.renamedFrom + ' ' + file.oldPath))
-        const stat = el('span', 'fstat')
-        if (file.binary) stat.append(el('span', 'bintag', L.binaryTag))
-        else
-          stat.append(
-            el('span', 'coarse add-count', '+' + file.additions),
-            el('span', 'coarse del-count', '−' + file.deletions),
-            statBar(file.additions, file.deletions)
-          )
-        head.append(stat)
-        // GitLens's file history: the commits that touched this file, newest first.
-        const hist = el('button', 'histbtn')
-        hist.type = 'button'
-        hist.title = L.histTitle
-        hist.setAttribute('aria-label', L.histTitle)
-        hist.innerHTML =
-          '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.99909 3C10.7605 3 12.9991 5.23858 12.9991 8C12.9991 10.7614 10.7605 13 7.99909 13C5.39117 13 3.2491 11.003 3.0195 8.45512C2.99471 8.1801 2.75167 7.97723 2.47664 8.00202C2.20161 8.0268 1.99875 8.26985 2.02353 8.54488C2.29916 11.6035 4.86898 14 7.99909 14C11.3128 14 13.9991 11.3137 13.9991 8C13.9991 4.68629 11.3128 2 7.99909 2C6.20656 2 4.59815 2.78613 3.49909 4.03138V2.5C3.49909 2.22386 3.27524 2 2.99909 2C2.72295 2 2.49909 2.22386 2.49909 2.5V5.5C2.49909 5.77614 2.72295 6 2.99909 6H3.08812C3.09498 6.00014 3.10184 6.00014 3.10868 6H5.99909C6.27524 6 6.49909 5.77614 6.49909 5.5C6.49909 5.22386 6.27524 5 5.99909 5H3.99863C4.91128 3.78495 6.36382 3 7.99909 3ZM7.99909 5.5C7.99909 5.22386 7.77524 5 7.49909 5C7.22295 5 6.99909 5.22386 6.99909 5.5V8.5C6.99909 8.77614 7.22295 9 7.49909 9H9.49909C9.77524 9 9.99909 8.77614 9.99909 8.5C9.99909 8.22386 9.77524 8 9.49909 8H7.99909V5.5Z"/></svg>'
-        if (state.hist.has(key)) hist.classList.add('on')
-        hist.onclick = (event) => {
-          event.stopPropagation()
-          toggleHistory(entry, key, section, hist)
-        }
-        head.append(hist)
-        // GitLens's `Restore Changes`: the whole file back to HEAD, worktree only. A write
-        // on one click is a trap, so the first click only arms it.
-        if (file.status !== 'A') {
-          const back = headerAction(L.restore, ICON_REVERT)
-          let armed = false
-          back.onclick = async (event) => {
-            event.stopPropagation()
-            const disarmed = () => {
-              armed = false
-              back.classList.remove('armed')
-              back.title = L.restore
-              back.setAttribute('aria-label', L.restore)
-            }
-            if (!armed) {
-              armed = true
-              back.classList.add('armed')
-              back.title = L.restoreArm
-              back.setAttribute('aria-label', L.restoreArm)
-              setTimeout(disarmed, 4000)
-              return
-            }
-            disarmed()
-            const answer = await api.plugin.request('diff.restore', { gen: state.gen, root: entry.root, path: file.path })
-            if (answer.stale) return flashAction(back, localize('stale'), L.restore)
-            if (answer.error) return flashAction(back, localize(answer.error), L.restore)
-            offerUndo()
-            flashAction(back, L.restoreDone, L.restore)
-            load()
-          }
-          head.append(back)
-        }
-        const label = multi ? entry.repo + '/' + file.path : file.path
-        const copyBtn = headerAction(L.copyPath, ICON_COPY)
-        copyBtn.onclick = async (event) => {
-          event.stopPropagation()
-          // The frame blocks clipboard writes; the worker's pbcopy route does not (0.17.3 lesson).
-          const answer = await api.plugin.request('diff.copy', { text: label })
-          const copied = answer.copied || (!answer.error && (await copyText(label)))
-          flashAction(copyBtn, copied ? L.copiedShort : L.copyBlocked, L.copyPath)
-        }
-        const openBtn = headerAction(L.openEditor, ICON_OPEN)
-        openBtn.onclick = async (event) => {
-          event.stopPropagation()
-          const note = await openInEditor(entry)
-          if (note) flashAction(openBtn, note, L.openEditor)
-        }
-        head.append(copyBtn, openBtn)
-        const seen = el('label', 'seenbox')
-        seen.title = L.viewedTitle
-        seen.onclick = (event) => event.stopPropagation()
-        const seenBox = document.createElement('input')
-        seenBox.type = 'checkbox'
-        seenBox.checked = isViewed(entry)
-        seenBox.onchange = () => setViewed(entry, seenBox.checked)
-        seen.append(seenBox, el('span', null, L.viewed))
-        head.append(seen)
-        if (isViewed(entry)) section.classList.add('seen')
-        section.append(head)
-        if (state.collapsed.has(key)) setCollapsed(section, true)
-        // A file the reader marked Viewed arrives folded; re-opening is one click on the
-        // dimmed header. A hand fold (either direction) always wins: the auto-fold applies
-        // only to files the reader never folded by hand.
-        else if (isViewed(entry) && !state.handFold.has(key)) setCollapsed(section, true)
-        const body = el('div', 'body')
-        const cached = state.answers.get(key)
-        if (cached) fillBody(body, cached, key)
-        else body.textContent = L.loadingFile
-        section.append(body)
-        state.sections.set(key, section)
-        state.meta.set(key, { repo: entry.repo, root: entry.root, path: entry.file.path })
-        return section
-      }
+      // A file's section lives in sections.ts: header actions plus the body that shows its rows.
+      const { fileSection, cutNote, fillBody } = createSections({
+        api, L, state, el, statBar, headerAction, flashAction, openInEditor, copyText, localize,
+        diffTable, settle, toggleSection, setCollapsed, isViewed, setViewed, offerUndo, load,
+        toggleHistory, fileKey, icons: { revert: ICON_REVERT, copy: ICON_COPY, open: ICON_OPEN }
+      })
 
-      // Truncation is a number the reader can act on: say how much is missing.
-      function cutNote(answer) {
-        return answer.cut ? L.cutRows(answer.cut) : L.truncated
-      }
-
-      function fillBody(body, answer, key) {
-        body.textContent = ''
-        if (answer.error) return body.append(el('div', 'note', localize(answer.error)))
-        body.append(diffTable(answer.file, key))
-        if (answer.truncated) body.append(el('div', 'note', cutNote(answer)))
-        settle()
-      }
 
       // Re-draws a file's section in whatever view it is in right now. A worktree answer that
       // lands while the history view is open is only stored; overwriting the view would close it.
@@ -1147,118 +1026,12 @@ import { createAnswers } from './answers.ts'
         scheduleSearch()
       }
 
-      // GitLens's stashes: every stash of the chosen repositories, newest first. A stash's
-      // file opens as a two-sided diff against the stash's base, under a '\u0001'-suffixed
-      // key so picks, anchors, and blame stay honest about where the lines came from.
-      async function renderStashes(repos) {
-        const diffBox = $('diff')
-        const filesBox = $('files')
-        filesBox.hidden = true
-        $('treebtn').hidden = true
-        $('filter').hidden = true
-        $('fold-toggle').hidden = true
-        renderStatusChips(new Map())
-        $('summary-text').textContent = ''
-        const shown = repos.filter((r) => state.repo === 'all' || r.name === state.repo)
-        const box = el('div', 'stashes')
-        diffBox.append(box)
-        box.append(renderLoading(L.stashTitle, L.loadingFile))
-        const groups = await Promise.all(shown.map(async (repo) => {
-          const cacheKey = state.gen + '\u0000' + repo.path
-          let answer = state.stashCache.get(cacheKey)
-          if (!answer) {
-            try {
-              answer = await api.plugin.request('diff.stashes', { gen: state.gen, root: repo.path })
-              if (answer.stale) {
-                load()
-                return null
-              }
-              state.stashCache.set(cacheKey, answer)
-            } catch (error) {
-              answer = { error: error && error.message ? error.message : String(error) }
-            }
-          }
-          return { repo, answer }
-        }))
-        if (!state.stashView) return
-        box.textContent = ''
-        let total = 0
-        for (const { repo, answer } of groups) {
-          if (!answer) continue
-          if (answer.error) {
-            box.append(el('div', 'note', localize(answer.error)))
-            continue
-          }
-          const stashes = answer.stashes || []
-          total += stashes.length
-          for (const stash of stashes) {
-            const card = el('div', 'stash')
-            const bar = el('div', 'histbar')
-            if (shown.length > 1) bar.append(el('span', 'hwho', repo.name))
-            bar.append(
-              el('span', 'hsum', stash.message),
-              el('span', 'hwhen', L.rel(Math.max(0, (Date.now() / 1000 - stash.when) | 0)))
-            )
-            card.append(bar)
-            const list = el('div', 'histlist')
-            for (const file of stash.files) {
-              const item = el('button', 'hitem')
-              item.type = 'button'
-              item.append(
-                el('span', 'badge st-' + file.status, file.status),
-                el('span', 'hsum', file.path),
-                el('span', 'hwhen', '+' + file.additions + ' \u2212' + file.deletions)
-              )
-              item.onclick = () => openStashFile(repo, stash, file, card, list)
-              list.append(item)
-            }
-            card.append(list)
-            box.append(card)
-          }
-        }
-        if (!total) box.append(renderEmpty(L.stashNone, L.stashNoneDetail))
-        $('summary-text').textContent = ZH ? total + ' 个 Stash' : total + (total === 1 ? ' stash' : ' stashes')
-        scheduleSearch()
-      }
+      // The stash view lives in stash.ts: the list per repository, then one file's diff.
+      const { renderStashes } = createStashView({
+        api, L, ZH, state, $, el, localize, diffTable, cutNote, scheduleSearch, load,
+        renderLoading, renderEmpty, renderStatusChips, FK
+      })
 
-      // A stash file's diff replaces its stash's file list until Back; the answers are cached
-      // under the suffixed key, so walking back and forth costs nothing.
-      async function openStashFile(repo, stash, file, card, list) {
-        list.hidden = true
-        const pane = el('div', 'stashtail')
-        card.append(pane)
-        const skey = FK.stash(repo.path, stash.ref, file.path)
-        let answer = state.extras[skey]
-        pane.append(el('div', 'note', L.loadingFile))
-        try {
-          if (!answer) {
-            answer = await api.plugin.request('diff.stash', { gen: state.gen, root: repo.path, path: file.path, ref: stash.ref })
-            if (answer.stale) return load()
-            state.extras[skey] = answer
-          }
-        } catch (error) {
-          pane.textContent = ''
-          pane.append(el('div', 'note', L.fileErr + localize(error && error.message ? error.message : String(error))))
-        }
-        pane.textContent = ''
-        const back = el('button', 'chip', '\u2190 ' + L.stashBack)
-        back.type = 'button'
-        back.onclick = () => {
-          pane.remove()
-          list.hidden = false
-          scheduleSearch()
-        }
-        const bar = el('div', 'histbar')
-        bar.append(back, el('span', 'hwho', stash.ref), el('span', 'hsum', file.path))
-        pane.append(bar)
-        if (answer.error) pane.append(el('div', 'note', localize(answer.error)))
-        else if (answer.file) {
-          state.meta.set(skey, { repo: repo.name, root: repo.path, path: file.path, stash: stash.ref })
-          pane.append(diffTable(answer.file, skey))
-          if (answer.truncated) pane.append(el('div', 'note', cutNote(answer)))
-        }
-        scheduleSearch()
-      }
 
       state.answers = createAnswers({
         load: (job) =>
