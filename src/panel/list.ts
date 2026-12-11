@@ -4,7 +4,7 @@
 export type ListDeps = Record<string, any>
 
 export function createList(deps: ListDeps) {
-  const { $, el, L, state, FOLDER, CHEVRON, isViewed, fileKey, sectionOf, setCollapsed, markActive } = deps as {
+  const { $, el, L, state, FOLDER, CHEVRON, isViewed, fileKey, sectionOf, setCollapsed, isOpen, markActive } = deps as {
     $: (id: string) => any
     el: (tag: string, cls?: string | null, text?: string) => any
     L: Record<string, any>
@@ -15,6 +15,7 @@ export function createList(deps: ListDeps) {
     fileKey: (entry: any) => string
     sectionOf: (entry: any) => any
     setCollapsed: (section: any, closed: boolean, quiet?: boolean) => void
+    isOpen: (section: any) => boolean
     markActive: (key: string | null) => void
   }
 
@@ -167,7 +168,7 @@ function flatRow(entry: any, index: number, multi: boolean, depth: number, isTre
     const target = sectionOf(entry)
     if (!target) return
     // A row for a folded file opens it: scrolling to a closed section shows no code.
-    if (target.classList.contains('collapsed')) setCollapsed(target, false, true)
+    if (!isOpen(target)) setCollapsed(target, false, true)
     target.scrollIntoView({ block: 'start' })
     markActive(row.dataset.key)
   }

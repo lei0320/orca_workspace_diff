@@ -99,9 +99,11 @@ src/worker.ts     trusted-worker: runs git, walks the workspace, watches files,
 src/diff.ts       pure unified-diff -> split-row parser (no I/O, no DOM)
 src/highlight.ts  Shiki setup: one highlighter, both themes, per-line tokens
 src/panel.html    the UI's markup and CSS
-src/panel/        the page script as ES modules, no build step: main.js (DOM and events),
-                  keys.ts (row keys, error text), gaps.ts (expand bands, hunk headers),
-                  stats.ts (diffstat, summary line) — the three .ts ones are unit tested
+src/panel/        the page script as ES modules, no build step: main.js (DOM and events) and
+                  the modules beside it — keys.ts (row keys, error text), gaps.ts (expand
+                  bands, hunk headers), stats.ts (diffstat, summary line), fold.ts (which
+                  files are folded), answers.ts (the bulk fetch queue), sections.ts, list.ts,
+                  search.ts, stash.ts. The value-only ones are unit tested
 src/vendor/       shiki.js, jsdiff.cjs, their type shims
 ```
 

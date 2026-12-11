@@ -5,6 +5,7 @@ import { ERRORS, FK, errorText, rowId } from './keys.ts'
 import { gapBefore, gluedToPrev, hunkHeader } from './gaps.ts'
 import { statBlocks, summaryText } from './stats.ts'
 import { createAnswers } from './answers.ts'
+import { createFold } from './fold.ts'
 import { createSections } from './sections.ts'
 import { createStashView } from './stash.ts'
 import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
@@ -213,10 +214,6 @@ import { createSearch } from './search.ts'
         undoReady: 0,
         undoTimer: null,
         query: '',
-        // File keys the reader collapsed by hand; a re-render keeps them folded.
-        collapsed: new Set(),
-        // File keys the reader folded or unfolded by hand: the Viewed auto-fold defers to them.
-        handFold: new Set(),
         // The GitLens-style stash view: a whole-panel toggle, answers cached per generation.
         stashView: false,
         stashCache: new Map(),
@@ -600,6 +597,10 @@ import { createSearch } from './search.ts'
         return file.stamp || file.status + ':' + file.additions + ':' + file.deletions
       }
 
+      // One home for "is this file open": the reader's fold, the Viewed auto-fold, and what a
+      // rebuild restores. The section's class is an output of it, not a second answer.
+      const fold = createFold(() => updateFoldToggle())
+
       function isViewed(entry) {
         return state.viewed.get(fileKey(entry)) === viewedStamp(entry)
       }
@@ -618,25 +619,21 @@ import { createSearch } from './search.ts'
           section.classList.toggle('seen', viewed)
           // Ticking Viewed folds the file right away, unticking opens it — unless the
           // reader's own fold state says otherwise.
-          if (!state.handFold.has(key)) setCollapsed(section, viewed)
+          if (!fold.byHand(key)) setCollapsed(section, viewed)
         }
         for (const row of document.querySelectorAll('.frow')) {
           if (row.dataset.key === key) row.classList.toggle('seen', viewed)
         }
       }
 
+      // The fold rules live in fold.ts; this keeps the name the section/list/search modules
+      // already pass around, and folding one file by hand shows on the all-files button too.
       function setCollapsed(section, collapsed, byHand) {
-        section.classList.toggle('collapsed', collapsed)
-        section.querySelector('.fhead').setAttribute('aria-expanded', String(!collapsed))
-        const key = section.dataset.key
-        if (key) collapsed ? state.collapsed.add(key) : state.collapsed.delete(key)
-        if (key && byHand) state.handFold.add(key)
-        // Folding one file by hand must show on the all-files button too.
-        updateFoldToggle()
+        fold.set(section, collapsed, !!byHand)
       }
 
       function toggleSection(section) {
-        setCollapsed(section, !section.classList.contains('collapsed'), true)
+        setCollapsed(section, fold.isOpen(section), true)
       }
 
       /** GitHub's five-block diffstat: green share of the additions, red for deletions. */
@@ -687,8 +684,8 @@ import { createSearch } from './search.ts'
       // A file's section lives in sections.ts: header actions plus the body that shows its rows.
       const { fileSection, cutNote, fillBody } = createSections({
         api, L, state, el, statBar, headerAction, flashAction, openInEditor, copyText, localize,
-        diffTable, settle, toggleSection, setCollapsed, isViewed, setViewed, offerUndo, load,
-        toggleHistory, fileKey, icons: { revert: REVERT, copy: COPY, open: OPEN }
+        diffTable, settle, toggleSection, setCollapsed, fold, isViewed, setViewed, offerUndo,
+        load, toggleHistory, fileKey, icons: { revert: REVERT, copy: COPY, open: OPEN }
       })
 
 
@@ -903,7 +900,7 @@ import { createSearch } from './search.ts'
       }
 
       // Search is read by the answers queue (its width) before either is built.
-      const search = createSearch({ api, L, state, $, el, setCollapsed, load, FK })
+      const search = createSearch({ api, L, state, $, el, setCollapsed, isOpen: fold.isOpen, load, FK })
       const scheduleSearch = () => search.schedule()
       const gotoHit = (step) => search.jump(step)
       const applySearch = () => search.apply()
@@ -1093,10 +1090,9 @@ import { createSearch } from './search.ts'
           else if (repo.truncated) diffBox.append(el('div', 'note', L.truncated))
         }
         list.render(files, multi)
-        // Files that left the diff must not stay in the collapsed set. The filter is not
-        // leaving: a file it hides comes back folded, the way the reader left it.
-        for (const key of state.collapsed) if (!live.has(key)) state.collapsed.delete(key)
-        for (const key of state.handFold) if (!live.has(key)) state.handFold.delete(key)
+        // Files that left the diff lose their fold mark. The filter is not leaving: a file
+        // it hides comes back folded, the way the reader left it.
+        fold.prune(live)
         // A rebuilt table is plain text again: the match the reader stood on keeps its tone.
         search.remark()
         // Only now do the sections exist, so this is the first honest read of their state.
@@ -1160,7 +1156,10 @@ import { createSearch } from './search.ts'
 
       // Rows and sections meet on the file key, never on a position: filtering rebuilds the
       // list with new positions while the sections keep the ones they were built with.
-      const list = createList({ $, el, L, state, FOLDER, CHEVRON, isViewed, fileKey, sectionOf, setCollapsed, markActive })
+      const list = createList({
+        $, el, L, state, FOLDER, CHEVRON, isViewed, fileKey, sectionOf, setCollapsed,
+        isOpen: fold.isOpen, markActive
+      })
 
       function sectionOf(entry) {
         return state.sections.get(fileKey(entry)) || null
@@ -1655,7 +1654,7 @@ import { createSearch } from './search.ts'
       }
 
       function updateFoldToggle() {
-        const any = [...document.querySelectorAll('section.file')].some((s) => !s.classList.contains('collapsed'))
+        const any = [...document.querySelectorAll('section.file')].some((s) => fold.isOpen(s))
         const btn = $('fold-toggle')
         // One button, both directions: the icon shows what it will do next, so the state it
         // reflects is the DOM's own, not a guess made before the first render.
@@ -1666,7 +1665,7 @@ import { createSearch } from './search.ts'
       }
 
       $('fold-toggle').onclick = () => {
-        const any = [...document.querySelectorAll('section.file')].some((s) => !s.classList.contains('collapsed'))
+        const any = [...document.querySelectorAll('section.file')].some((s) => fold.isOpen(s))
         for (const section of document.querySelectorAll('section.file')) setCollapsed(section, any, true)
         updateFoldToggle()
       }
@@ -1711,7 +1710,7 @@ import { createSearch } from './search.ts'
         const target = anchors[pos]
         // A jump into a folded file opens it, or the row would scroll nowhere.
         const section = target.closest('section.file')
-        if (section?.classList.contains('collapsed')) setCollapsed(section, false, true)
+        if (section && !fold.isOpen(section)) setCollapsed(section, false, true)
         target.scrollIntoView({ block: 'center' })
         target.classList.remove('navflash')
         void target.offsetWidth

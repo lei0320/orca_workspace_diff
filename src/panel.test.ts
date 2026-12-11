@@ -7,6 +7,7 @@ import { gapBefore, gluedToPrev, hunkHeader } from './panel/gaps.ts'
 import { ERRORS, FK, errorText, rowId } from './panel/keys.ts'
 import { statBlocks, summaryText } from './panel/stats.ts'
 import { createAnswers } from './panel/answers.ts'
+import { createFold } from './panel/fold.ts'
 
 test('row keys name their view, and a commit or stash key never reads as a worktree key', () => {
   const wt = FK.worktree('/repo', 'src/a.ts')
@@ -214,4 +215,74 @@ test('a failing job says so without becoming an answer', async () => {
   assert.deepEqual(failed, ['a'])
   assert.equal(answers.get('a'), undefined)
   assert.equal(answers.idle(), true)
+})
+
+/** The two things a fold touches: the section's class and its header's aria-expanded. */
+function foldedSection(key: string) {
+  const classes = new Set<string>()
+  const aria: string[] = []
+  return {
+    dataset: { key },
+    classList: { toggle: (name: string, on: boolean) => (on ? classes.add(name) : classes.delete(name)) },
+    querySelector: (sel: string) =>
+      sel === '.fhead' ? { setAttribute: (_name: string, value: string) => aria.push(value) } : null,
+    closed: () => classes.has('collapsed'),
+    aria
+  }
+}
+
+test('one store answers whether a file is open, and the class follows it', () => {
+  let changed = 0
+  const fold = createFold(() => changed++)
+  const a = foldedSection('/repo:src/a.ts')
+  assert.equal(fold.isOpen(a), true)
+  fold.set(a, true, true)
+  assert.equal(fold.isOpen(a), false)
+  assert.equal(a.closed(), true)
+  assert.equal(a.aria.at(-1), 'false')
+  fold.set(a, false, true)
+  assert.equal(fold.isOpen(a), true)
+  assert.equal(a.aria.at(-1), 'true')
+  // The reader's fold wins from now on, however the auto-fold calls it later.
+  assert.equal(fold.byHand('/repo:src/a.ts'), true)
+  fold.set(a, true)
+  assert.equal(fold.byHand('/repo:src/a.ts'), true)
+  assert.equal(changed, 3)
+})
+
+test('a rebuilt section arrives as the reader left it, or folded when it is read', () => {
+  const fold = createFold()
+  const handFolded = foldedSection('k1')
+  const autoFolded = foldedSection('k2')
+  const untouched = foldedSection('k3')
+  fold.set(handFolded, true, true)
+  // Viewed folds a file nobody folded by hand; the mark remembers it without claiming a hand.
+  fold.set(autoFolded, true)
+  assert.equal(fold.byHand('k2'), false)
+
+  const again1 = foldedSection('k1')
+  const again2 = foldedSection('k2')
+  fold.restore(again1, false)
+  fold.restore(again2, true)
+  assert.equal(again1.closed(), true)
+  assert.equal(again1.aria.at(-1), 'false')
+  assert.equal(again2.closed(), true)
+  fold.restore(untouched, false)
+  assert.equal(untouched.closed(), false)
+  fold.restore(untouched, true)
+  assert.equal(untouched.closed(), true)
+})
+
+test('a file that left the diff loses its fold and comes back open', () => {
+  const fold = createFold()
+  const gone = foldedSection('gone')
+  const kept = foldedSection('kept')
+  fold.set(gone, true, true)
+  fold.set(kept, true, true)
+  fold.prune(new Set(['kept']))
+  assert.equal(fold.isOpen(kept), false)
+  assert.equal(fold.byHand('kept'), true)
+  const back = foldedSection('gone')
+  fold.restore(back, false)
+  assert.equal(back.closed(), false)
 })

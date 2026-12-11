@@ -99,8 +99,10 @@ src/worker.ts     trusted-worker：跑 git、遍历工作区、监听文件、
 src/diff.ts       纯 unified-diff → 双列行的解析器（无 I/O、无 DOM）
 src/highlight.ts  Shiki 初始化：一个 highlighter、两套主题、逐行 token
 src/panel.html    UI 的标记与样式
-src/panel/        页面脚本，ES 模块、无构建：main.js（DOM 与事件）、keys.ts（行键、错误文案）、
-                  gaps.ts（展开带、hunk 头）、stats.ts（diffstat、汇总行）—— 三个 .ts 都有单测
+src/panel/        页面脚本，ES 模块、无构建：main.js（DOM 与事件）以及它旁边的模块——
+                  keys.ts（行键、错误文案）、gaps.ts（展开带、hunk 头）、stats.ts（diffstat、
+                  汇总行）、fold.ts（哪些文件是折起的）、answers.ts（批量取数队列）、
+                  sections.ts、list.ts、search.ts、stash.ts。纯值的几个都有单测
 src/vendor/       shiki.js、jsdiff.cjs 及其类型声明
 ```
 

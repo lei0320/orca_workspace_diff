@@ -8,7 +8,7 @@ import { CHEVRON, HISTORY } from './icons.ts'
 export function createSections(deps: SectionDeps) {
   const {
     api, L, state, el, statBar, headerAction, flashAction, openInEditor, copyText, localize,
-    diffTable, settle, toggleSection, setCollapsed, isViewed, setViewed, offerUndo, load,
+    diffTable, settle, toggleSection, setCollapsed, fold, isViewed, setViewed, offerUndo, load,
     toggleHistory, fileKey, icons
   } = deps as {
     api: any
@@ -25,6 +25,7 @@ export function createSections(deps: SectionDeps) {
     settle: () => void
     toggleSection: (section: any) => void
     setCollapsed: (section: any, collapsed: boolean, byHand?: boolean) => void
+    fold: { restore: (section: any, viewed: boolean) => void }
     isViewed: (entry: any) => boolean
     setViewed: (entry: any, viewed: boolean) => void
     offerUndo: () => void
@@ -137,11 +138,8 @@ export function createSections(deps: SectionDeps) {
     head.append(seen)
     if (isViewed(entry)) section.classList.add('seen')
     section.append(head)
-    if (state.collapsed.has(key)) setCollapsed(section, true)
-    // A file the reader marked Viewed arrives folded; re-opening is one click on the
-    // dimmed header. A hand fold (either direction) always wins: the auto-fold applies
-    // only to files the reader never folded by hand.
-    else if (isViewed(entry) && !state.handFold.has(key)) setCollapsed(section, true)
+    // A rebuilt section arrives as the reader left it, or folded when it is already read.
+    fold.restore(section, isViewed(entry))
     const body = el('div', 'body')
     const cached = state.answers.get(key)
     if (cached) fillBody(body, cached, key)

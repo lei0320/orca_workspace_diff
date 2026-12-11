@@ -5,13 +5,14 @@
 export type SearchDeps = Record<string, any>
 
 export function createSearch(deps: SearchDeps) {
-  const { api, L, state, $, el, setCollapsed, load, FK } = deps as {
+  const { api, L, state, $, el, setCollapsed, isOpen, load, FK } = deps as {
     api: any
     L: Record<string, any>
     state: Record<string, any>
     $: (id: string) => any
     el: (tag: string, cls?: string | null, text?: string) => any
     setCollapsed: (section: any, closed: boolean, quiet?: boolean) => void
+    isOpen: (section: any) => boolean
     load: () => Promise<void>
     FK: { worktree: (root: string, path: string) => string }
   }
@@ -144,7 +145,7 @@ export function createSearch(deps: SearchDeps) {
       // A file the filter hides, or one showing a commit's rows, has no worktree row to land
       // on: the hit is real but not here, so walk on instead of scrolling nowhere.
       if (!section || section.style.display === 'none' || state.hist.get(key)?.commit) continue
-      if (section.classList.contains('collapsed')) setCollapsed(section, false, true)
+      if (!isOpen(section)) setCollapsed(section, false, true)
       // The row may sit past the built slab; render slabs until it exists.
       const table = section.querySelector('table.split, table.inline')
       let row = section.querySelector('tr[data-row="' + hit.id + '"]')
