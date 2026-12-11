@@ -193,6 +193,11 @@
       .iconbtn[hidden] {
         display: none;
       }
+      .iconbtn:disabled {
+        opacity: 0.38;
+        cursor: default;
+        background: transparent;
+      }
       /* M3 segmented button, compact: the selected segment is a raised pill. */
       .seg {
         flex: none;
@@ -518,6 +523,19 @@
         font: 600 11.5px var(--mono);
         text-align: left;
         cursor: pointer;
+        /* The list scrolls: a folder stays at the top while its own files pass under it. */
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        background: var(--surface);
+      }
+      .bintag {
+        flex: none;
+        padding: 2px 6px;
+        border-radius: 999px;
+        background: var(--surface-3);
+        color: var(--on-variant);
+        font: 400 10px/1 var(--mono);
       }
       .fgroup:hover {
         background: var(--surface-2);

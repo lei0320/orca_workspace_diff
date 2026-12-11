@@ -34,6 +34,7 @@ import { statBlocks, summaryText } from './stats.ts'
             moreRows: (n) => `还有 ${n} 行`,
             treeTitle: '按文件夹分组',
             treeFoldTip: '点击收起/展开这个文件夹；Shift-点击整枝一起收起或展开',
+            binaryTag: '二进制',
             uncommitted: '未提交',
             blameOpen: '点开这个提交',
             histTitle: '查看提交历史',
@@ -110,6 +111,7 @@ import { statBlocks, summaryText } from './stats.ts'
             moreRows: (n) => `${n} more lines`,
             treeTitle: 'Group by folder',
             treeFoldTip: 'Click to fold this folder; Shift-click folds the whole branch',
+            binaryTag: 'binary',
             uncommitted: 'Uncommitted',
             blameOpen: 'Open this commit',
             histTitle: 'Show file history',
@@ -701,7 +703,13 @@ import { statBlocks, summaryText } from './stats.ts'
         head.append(el('span', 'fpath', multi ? entry.repo + '/' + file.path : file.path))
         if (file.oldPath) head.append(el('span', 'oldpath', L.renamedFrom + ' ' + file.oldPath))
         const stat = el('span', 'fstat')
-        stat.append(el('span', 'coarse add-count', '+' + file.additions), el('span', 'coarse del-count', '−' + file.deletions), statBar(file.additions, file.deletions))
+        if (file.binary) stat.append(el('span', 'bintag', L.binaryTag))
+        else
+          stat.append(
+            el('span', 'coarse add-count', '+' + file.additions),
+            el('span', 'coarse del-count', '−' + file.deletions),
+            statBar(file.additions, file.deletions)
+          )
         head.append(stat)
         // GitLens's file history: the commits that touched this file, newest first.
         const hist = el('button', 'histbtn')
@@ -914,7 +922,7 @@ import { statBlocks, summaryText } from './stats.ts'
         }
         const answer = await api.plugin.request('diff.search', { gen: state.gen, q })
         if (q !== state.search.trim()) return
-        if (answer.stale) return rerender()
+        if (answer.stale) return load()
         state.hitList = answer.hits || []
         state.hitCur = prevRow ? state.hitList.findIndex((hit) => hit.id === prevRow.id && hit.path === prevRow.path && hit.root === prevRow.root) : -1
         markBuilt(q.toLowerCase())
@@ -1329,6 +1337,8 @@ import { statBlocks, summaryText } from './stats.ts'
         $('filter').hidden = true
         $('fold-toggle').hidden = true
         $('stashbtn').hidden = true
+        $('treebtn').hidden = true
+        $('files').hidden = true
 
         if (state.error) {
           $('summary-text').textContent = ''
@@ -1415,6 +1425,7 @@ import { statBlocks, summaryText } from './stats.ts'
         // One file needs no table of contents: the section header already shows it.
         filesBox.hidden = files.length < 2
         $('treebtn').hidden = !files.length
+        $('treebtn').disabled = files.length < 2
 
         const keys = new Set()
         files.forEach((entry, index) => {
@@ -1435,7 +1446,7 @@ import { statBlocks, summaryText } from './stats.ts'
         // Only now do the sections exist, so this is the first honest read of their state.
         updateFoldToggle()
         pump()
-        if (state.active != null) markActive(state.active)
+        if (state.active) markActive(state.active)
         scheduleSearch()
       }
 
@@ -1464,6 +1475,7 @@ import { statBlocks, summaryText } from './stats.ts'
         $('fold-toggle').hidden = files.length < 2
         $('files').hidden = files.length < 2
         $('treebtn').hidden = !files.length
+        $('treebtn').disabled = files.length < 2
         renderList(files, args.multi)
         const empty = $('nomatch')
         empty.textContent = ''
@@ -1512,6 +1524,23 @@ import { statBlocks, summaryText } from './stats.ts'
             }
             level.set(name, { file: true, entry, index })
           })
+          // A folder that no longer holds a change must not keep its fold key for good.
+          const known = new Set()
+          const markKeys = (nodes) => {
+            for (const node of nodes.values()) {
+              if (!node.dir) continue
+              known.add(node.key)
+              markKeys(node.children)
+            }
+          }
+          markKeys(roots)
+          let dropped = false
+          for (const key of state.treeFold) {
+            if (known.has(key)) continue
+            state.treeFold.delete(key)
+            dropped = true
+          }
+          if (dropped) saveTreeFold()
           const walk = (nodes, depth) => {
             const dirs = [...nodes.values()].filter((n) => n.dir).sort((a, b) => a.name.localeCompare(b.name))
             const leafs = [...nodes.values()].filter((n) => n.file).sort((a, b) => a.entry.file.path.localeCompare(b.entry.file.path))
@@ -1525,7 +1554,7 @@ import { statBlocks, summaryText } from './stats.ts'
           walk(roots, 0)
         }
         // The list is brand new: put the reader's place back on it.
-        if (state.active != null) markActive(state.active)
+        if (state.active) markActive(state.active)
       }
       function readTreeFold() {
         try {
@@ -1602,44 +1631,50 @@ import { statBlocks, summaryText } from './stats.ts'
 
       function flatRow(entry, index, multi, depth, tree) {
         const row = el('button', 'frow')
-        row.dataset.index = String(index)
         row.dataset.key = fileKey(entry)
         if (isViewed(entry)) row.classList.add('seen')
         if (depth) row.style.paddingLeft = 8 + depth * 14 + 'px'
         row.title = multi ? entry.repo + '/' + entry.file.path : entry.file.path
         const label = tree ? entry.file.path.split('/').pop() : multi ? entry.repo + '/' + entry.file.path : entry.file.path
-        row.append(
-          el('span', 'badge st-' + entry.file.status, entry.file.status),
-          el('span', 'label', label),
-          el('span', 'coarse add-count', '+' + entry.file.additions),
-          el('span', 'coarse del-count', '−' + entry.file.deletions)
-        )
+        row.append(el('span', 'badge st-' + entry.file.status, entry.file.status), el('span', 'label', label))
+        // A binary file has no line counts: "+0 −0" would read as "nothing changed".
+        if (entry.file.binary) row.append(el('span', 'bintag', L.binaryTag))
+        else
+          row.append(
+            el('span', 'coarse add-count', '+' + entry.file.additions),
+            el('span', 'coarse del-count', '−' + entry.file.deletions)
+          )
         row.onclick = () => {
-          const target = $('file-' + index)
+          const target = sectionOf(entry)
           if (!target) return
           // A row for a folded file opens it: scrolling to a closed section shows no code.
           if (target.classList.contains('collapsed')) setCollapsed(target, false, true)
           target.scrollIntoView({ block: 'start' })
-          markActive(index)
+          markActive(row.dataset.key)
         }
         return row
       }
 
-      function markActive(index) {
-        state.active = index
-        document.querySelectorAll('.frow').forEach((row) => row.classList.toggle('on', Number(row.dataset.index) === index))
+      // Rows and sections meet on the file key, never on a position: filtering rebuilds the
+      // list with new positions while the sections keep the ones they were built with.
+      function sectionOf(entry) {
+        return state.sections.get(fileKey(entry)) || null
+      }
+
+      function markActive(key) {
+        state.active = key
+        document.querySelectorAll('.frow').forEach((row) => row.classList.toggle('on', row.dataset.key === key))
       }
 
       // Highlight the file the reader is actually looking at.
       function updateActive() {
-        const keys = [...state.sections.keys()]
         let active = null
-        for (let i = 0; i < keys.length; i++) {
-          const section = state.sections.get(keys[i])
-          if (!section.isConnected) continue
-          if (section.getBoundingClientRect().top - 48 <= 0) active = i
+        for (const [key, section] of state.sections) {
+          // A hidden section sits at the top of the box: it must not win the race.
+          if (section.style.display === 'none') continue
+          if (section.getBoundingClientRect().top - 48 <= 0) active = key
         }
-        if (active == null && keys.length) active = 0
+        if (active == null && state.sections.size) active = state.sections.keys().next().value
         if (active !== state.active) markActive(active)
       }
 

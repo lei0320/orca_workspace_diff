@@ -391,6 +391,10 @@ async function bounded(file: FileDiff, root: string, path: string, tail = true):
   let cut = 0
   const hunks = []
   for (const hunk of whole.hunks) {
+    if (truncated) {
+      cut += hunk.rows.length
+      continue
+    }
     const rows = []
     for (const row of hunk.rows) {
       // Syntax tokens ride with the row: each one re-serializes its text plus ~44 bytes of JSON keys.
@@ -400,6 +404,8 @@ async function bounded(file: FileDiff, root: string, path: string, tail = true):
         size += cell.text.length + (cell.toks ? cell.toks.reduce((n, t) => n + t.t.length + 44, 0) : 0)
       }
       if (used + size > MAX_ANSWER_CHARS) {
+        // Cut here and stop: a later short row would slip in under the budget and land
+        // past a hole nothing in the answer marks.
         truncated = true
         cut += 1
         continue
