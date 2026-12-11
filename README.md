@@ -34,6 +34,14 @@ An Orca workspace is often several repositories at once (services, apps, a vendo
 - **File history** — the commits that touched the file, each one viewable as a diff.
 - **Stash list** (GitLens style) with per-file diffs out of the stash.
 
+**Taking changes back out**
+
+- **Revert picked lines.** Pick rows on a changed block and hit **Revert**: one write per file, and only the picked rows move — an added line disappears, a deleted line comes back where it was (a replaced pair does both). Commits and stashes are views, not work in progress, so their rows offer nothing to revert.
+- **Safe by construction.** The worker re-reads the file, checks that every picked row still says what the panel showed (an agent writing meanwhile gets a `stale` refusal instead of a mangled file), keeps CRLF and the end-of-file newline that the diff never shows, writes once, and copies the previous bytes under `.git/orca-workspace-diff/`. Nothing is staged.
+- **Restore a whole file.** The header of any tracked file has a restore button: two clicks and the file is back to its `HEAD` content (`git restore --worktree`, the index untouched).
+- **One step of undo** — the bar says *Undo this write* for 30 seconds after either action, and it puts the previous bytes back.
+- Conflicted, binary, deleted and oversized files refuse with a reason; a repository in the middle of a merge, rebase, cherry-pick or revert refuses too.
+
 **Handing code to an agent**
 
 - Pick rows (⌘/Ctrl-click or sweep), then **Add to chat**, **Copy**, or **drag the grip** into the composer: the selection becomes a fenced ```` ```diff ```` block naming the file (and the commit, when it came from a history view).
@@ -54,7 +62,7 @@ An Orca workspace is often several repositories at once (services, apps, a vendo
 From GitHub — Orca prints an approval fingerprint listing what the plugin would be granted; re-run with it to accept:
 
 ```bash
-orca plugin install lei0320/orca_workspace_diff --ref v0.19.1
+orca plugin install lei0320/orca_workspace_diff --ref v0.20.0
 orca plugin install lei0320/orca_workspace_diff --approve <fingerprint>
 ```
 
@@ -120,7 +128,7 @@ Some notes that save time:
 - The panel shows uncommitted work (working tree + index vs `HEAD`, plus untracked files). It is not a branch or commit-range diff.
 - Remote workspaces are detected and reported, not browsed.
 - Binary files and mode-only changes say so instead of showing a diff; merge commits have no single two-column diff and show a note.
-- The diff is a viewer: no staging, no committing, no editing.
+- Writes are limited to taking changes out: revert picked lines, restore a file from `HEAD`, and one step of undo. No staging, no committing, no editing.
 
 ## License
 

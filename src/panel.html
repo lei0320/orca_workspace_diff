@@ -851,6 +851,10 @@
         text-decoration: line-through;
         text-decoration-color: var(--outline);
       }
+      .fhead .histbtn.armed {
+        color: #cf222e;
+        background: rgba(218, 54, 51, 0.16);
+      }
       .fhead .histbtn.flash {
         color: var(--primary);
       }
@@ -1003,6 +1007,12 @@
       }
       #selbar button.primary:hover {
         filter: brightness(1.06);
+      }
+      /* An armed delete-style action: the second click is the one that writes. */
+      #selbar button.danger {
+        background: var(--del-bg, rgba(218, 54, 51, 0.18));
+        color: var(--del-fg, #cf222e);
+        font-weight: 600;
       }
       #selcount {
         flex: none;
@@ -1241,6 +1251,8 @@
       </span>
       <button id="sel-chat" class="primary" title="Send these lines to the agent terminal, or copy them for Orca's chat">Add to chat</button>
       <button id="sel-copy" title="Copy these lines">Copy</button>
+      <button id="sel-revert" class="danger" hidden></button>
+      <button id="sel-undo" hidden></button>
       <button id="sel-clear" title="Clear the selection (Esc)">Clear</button>
     </div>
     <div id="blame" hidden></div>
@@ -1309,6 +1321,23 @@
             copiedShort: '已复制',
             copyBlocked: '此窗口禁止复制。',
             pickHint: '⌘/Ctrl 点击或扫选行加入对话；不按键可直接选中代码复制',
+            revert: '撤销这些行',
+            revertArm: (n) => `再次点击确认撤销 ${n} 行`,
+            revertDone: (a) =>
+              `已撤销：删去 ${a.removed} 行，恢复 ${a.restored} 行`,
+            undo: '撤销这次写入',
+            writeDone: '已写入',
+            undoDone: '已恢复到写入前的内容',
+            undoGone: '没有可撤销的写入',
+            restore: '退回 HEAD 版本',
+            restoreArm: '再次点击确认退回整个文件',
+            restoreDone: '文件已退回 HEAD',
+            conflict: '仓库正在合并或变基，先结束再撤销。',
+            fileDeleted: '文件已删除 — 用整个文件退回，而不是撤销行。',
+            stale: '文件已被改动，撤销已取消 — 刷新后再试。',
+            nothing: '选中的行没有改动。',
+            noRef: '没有这个版本。',
+            restoreFailed: 'git 拒绝了这次退回（未跟踪的文件没有历史版本）。',
             emptySelection: '没有选中内容。',
             tooLarge: '选区太大，无法粘贴 — 少选几行。',
             noTerminal: '当前聊天没有可写入的终端，已复制 — 粘贴到输入框（⌘V）',
@@ -1377,6 +1406,22 @@
             copiedShort: 'Copied',
             copyBlocked: 'Copy is blocked in this window.',
             pickHint: '⌘/Ctrl-click or sweep rows to pick; without it, select code to copy',
+            revert: 'Revert these lines',
+            revertArm: (n) => `Click again to revert ${n} ${n === 1 ? 'line' : 'lines'}`,
+            revertDone: (a) => `Reverted: ${a.removed} removed, ${a.restored} back`,
+            undo: 'Undo this write',
+            writeDone: 'Written',
+            undoDone: 'Restored the file as it was before the write',
+            undoGone: 'Nothing to undo',
+            restore: 'Restore HEAD version',
+            restoreArm: 'Click again to restore the whole file',
+            restoreDone: 'File restored from HEAD',
+            conflict: 'A merge or rebase is in progress — finish it before reverting.',
+            fileDeleted: 'The file is deleted — restore the whole file instead of reverting lines.',
+            stale: 'The file changed since this view, so nothing was written. Refresh and try again.',
+            nothing: 'The picked lines have no changes.',
+            noRef: 'No such revision.',
+            restoreFailed: 'git refused the restore (an untracked file has no earlier version).',
             emptySelection: 'Nothing selected.',
             tooLarge: 'Selection is too large to paste — pick fewer lines.',
             noTerminal: 'This chat has no writable terminal, so the block was copied — paste it into the input.',
@@ -1396,7 +1441,14 @@
         merge_commit: 'mergeCommit',
         no_history: 'histEmpty',
         no_stashes: 'stashNone',
-        no_stash: 'stashNone'
+        no_stash: 'stashNone',
+        conflict: 'conflict',
+        file_deleted: 'fileDeleted',
+        stale: 'stale',
+        nothing: 'nothing',
+        no_ref: 'noRef',
+        restore_failed: 'restoreFailed',
+        binary: 'binary'
       }
       const localize = (code) => (code && CODES[code] ? L[CODES[code]] : code)
       // Orca renders the tab title from the manifest (a plain string, no locale
@@ -1431,6 +1483,12 @@
         // A row sweep in progress: the row the drag started on and the ids it currently covers.
         drag: null,
         swept: false,
+        // A write to the working tree is armed by a first click and never by one alone.
+        revertArm: 0,
+        revertTimer: null,
+        // Moments after a write the bar offers the worker's one step of undo.
+        undoReady: 0,
+        undoTimer: null,
         query: '',
         // File keys the reader collapsed by hand; a re-render keeps them folded.
         collapsed: new Set(),
@@ -1469,6 +1527,9 @@
       }
 
       const $ = (id) => document.getElementById(id)
+      // The two write actions are labelled from the locale like every other fixed string.
+      $('sel-revert').textContent = L.revert
+      $('sel-undo').textContent = L.undo
       if (ZH) {
         $('filter').placeholder = '筛选文件'
         $('filter').setAttribute('aria-label', '筛选文件')
@@ -1841,6 +1902,8 @@
 
       // vscode-codicons (MIT), copied verbatim — the same set the rest of the header uses.
       const ICON_COPY = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 5V12.73C2.4 12.38 2 11.74 2 11V5C2 2.79 3.79 1 6 1H9C9.74 1 10.38 1.4 10.73 2H6C4.35 2 3 3.35 3 5ZM11 15H6C4.897 15 4 14.103 4 13V5C4 3.897 4.897 3 6 3H11C12.103 3 13 3.897 13 5V13C13 14.103 12.103 15 11 15ZM12 5C12 4.448 11.552 4 11 4H6C5.448 4 5 4.448 5 5V13C5 13.552 5.448 14 6 14H11C11.552 14 12 13.552 12 13V5Z"/></svg>'
+      // A left-turning arrow: the shape every "put this back" button uses.
+      const ICON_REVERT = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 5.5H9.25A3.25 3.25 0 0 1 9.25 12H6.5v-1h2.75a2.25 2.25 0 0 0 0-4.5H4.5v1.75L1.75 5.5 4.5 2.75V5.5Z"/></svg>'
       const ICON_OPEN = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.58594 1.00098C8.98394 1.00098 9.36646 1.15943 9.64746 1.44043L12.5605 4.35352C12.8415 4.63552 13.001 5.01704 13.001 5.41504V13.001C13.001 14.106 12.106 15.001 11.001 15.001H5.00098C3.89599 15.001 3.00098 14.106 3.00098 13.001V6.00098H4.00098V13.001C4.00098 13.553 4.44899 14.001 5.00098 14.001H11.001C11.553 14.001 12.001 13.553 12.001 13.001V6.00098H9.50098C8.67299 6.00096 8.00098 5.32897 8.00098 4.50098V2.00098C7.99198 1.97699 7.98265 1.9527 7.97266 1.92871C7.89674 1.74704 7.78717 1.5812 7.64746 1.44238L7.20605 1.00098H8.58594ZM9 4.5C9 4.776 9.224 5 9.5 5H11.793L9 2.20703V4.5Z"/><path d="M4.5 0C4.63299 0 4.75952 0.0534683 4.85352 0.147461L6.85352 2.14746C6.90042 2.19336 6.93789 2.24775 6.96289 2.30859C6.98789 2.36959 7.00097 2.43498 7.00098 2.50098C7.00098 2.56698 6.98789 2.63236 6.96289 2.69336C6.93789 2.75323 6.90043 2.80956 6.85352 2.85547L4.85352 4.85547C4.75956 4.94917 4.63278 5.00195 4.5 5.00195C4.36722 5.00195 4.24044 4.94917 4.14648 4.85547C4.05248 4.76147 3.99902 4.63398 3.99902 4.50098C3.99903 4.36799 4.05249 4.24146 4.14648 4.14746L5.29297 3.00098H2.5C2.10201 3.00098 1.72045 3.15944 1.43945 3.44043C1.15846 3.72242 1.00001 4.10298 1 4.50098V5.50098C1 5.63398 0.947516 5.76147 0.853516 5.85547C0.759563 5.94817 0.632774 6.00098 0.5 6.00098C0.367225 6.00098 0.240437 5.94917 0.146484 5.85547C0.0534844 5.76147 0 5.63398 0 5.50098V4.50098C6.17892e-06 3.83799 0.263427 3.20239 0.732422 2.7334C1.20142 2.26441 1.83701 2.00098 2.5 2.00098H5.29297L4.14648 0.855469C4.05248 0.761469 3.99902 0.633977 3.99902 0.500977C3.99903 0.367985 4.05249 0.241455 4.14648 0.147461C4.24048 0.0534683 4.36701 0 4.5 0Z"/></svg>'
 
       // A header action: the icon, the tooltip, and a short "done" flash instead of a toast.
@@ -1919,6 +1982,37 @@
           toggleHistory(entry, key, section, hist)
         }
         head.append(hist)
+        // GitLens's `Restore Changes`: the whole file back to HEAD, worktree only. A write
+        // on one click is a trap, so the first click only arms it.
+        if (file.status !== 'A') {
+          const back = headerAction(L.restore, ICON_REVERT)
+          let armed = false
+          back.onclick = async (event) => {
+            event.stopPropagation()
+            const disarmed = () => {
+              armed = false
+              back.classList.remove('armed')
+              back.title = L.restore
+              back.setAttribute('aria-label', L.restore)
+            }
+            if (!armed) {
+              armed = true
+              back.classList.add('armed')
+              back.title = L.restoreArm
+              back.setAttribute('aria-label', L.restoreArm)
+              setTimeout(disarmed, 4000)
+              return
+            }
+            disarmed()
+            const answer = await api.plugin.request('diff.restore', { gen: state.gen, root: entry.root, path: file.path })
+            if (answer.stale) return flashAction(back, L.stale, L.restore)
+            if (answer.error) return flashAction(back, localize(answer.error), L.restore)
+            offerUndo()
+            flashAction(back, L.restoreDone, L.restore)
+            load()
+          }
+          head.append(back)
+        }
         const label = multi ? entry.repo + '/' + file.path : file.path
         const copyBtn = headerAction(L.copyPath, ICON_COPY)
         copyBtn.onclick = async (event) => {
@@ -2841,18 +2935,58 @@
         return total
       }
 
+      // Rows of a worktree view that a revert can touch: a commit or stash row is numbered
+      // for its own diff, and a context row has nothing to undo.
+      function revertableIds(key) {
+        if (state.stashView || key.includes('\u0001')) return []
+        const rows = state.rows.get(key) || new Map()
+        const out = []
+        for (const id of picked(key)) {
+          const row = rows.get(id)
+          if (row && (row.right?.kind === 'add' || row.left?.kind === 'del')) out.push(id)
+        }
+        return out
+      }
+
+      function resetRevertArm() {
+        clearTimeout(state.revertTimer)
+        state.revertArm = 0
+        $('sel-revert').textContent = L.revert
+      }
+
+      // The bar outlives the picks for a few seconds after a write, so Undo stays reachable.
+      function offerUndo() {
+        state.undoReady = Date.now()
+        clearTimeout(state.undoTimer)
+        state.undoTimer = setTimeout(() => {
+          state.undoReady = 0
+          syncSel('')
+        }, 30000)
+      }
+
       function syncSel(note) {
         for (const tr of document.querySelectorAll('tr[data-row]')) {
           tr.classList.toggle('sel', picked(tr.dataset.key).has(tr.dataset.row))
         }
         const count = selectedCount()
-        $('selbar').hidden = count === 0
+        // After a write the picks are gone but the undo has to stay one click away, so the
+        // bar survives on its own for a while and hides the buttons that need a selection.
+        const solo = count === 0 && state.undoReady > 0
+        let revertable = 0
+        for (const key of state.sel.keys()) revertable += revertableIds(key).length
+        $('selbar').hidden = count === 0 && !solo
+        $('sel-revert').hidden = revertable === 0
+        $('sel-undo').hidden = state.undoReady === 0
+        $('sel-chat').hidden = state.noTerminal || solo
+        $('sel-copy').hidden = solo
+        $('sel-clear').hidden = solo
+        $('sel-drag').hidden = solo
+        $('selcount').textContent = solo ? L.writeDone : count + (count === 1 ? L.line : L.lines)
+        if (revertable === 0) resetRevertArm()
         // In a chat without a terminal the add-to-chat button only copies; the drag handle
         // and the copy button cover that, so the prefetch hides it (sticky for the session).
-        $('sel-chat').hidden = state.noTerminal
-        $('selcount').textContent = count + (count === 1 ? L.line : L.lines)
         // A transient note wins; with none, the bar explains the pick gesture.
-        $('selnote').textContent = note || L.pickHint
+        $('selnote').textContent = note || (solo ? '' : L.pickHint)
         // Dragstart cannot await the worker, so the block is prefetched once the picks settle.
         if (state.blockTimer) clearTimeout(state.blockTimer)
         state.selBlock = ''
@@ -2991,6 +3125,53 @@
         if (answer.error) return syncSel(localize(answer.error))
         const copied = await copyText(answer.text || '')
         syncSel(copied ? L.copiedShort : L.copyBlocked)
+      }
+
+      // VS Code's `Revert Selected Ranges`, on the rows the picker already has: the first
+      // click arms, the second writes, because a write on one click is a trap.
+      $('sel-revert').onclick = async () => {
+        if (!state.revertArm) {
+          state.revertArm = Date.now()
+          $('sel-revert').textContent = L.revertArm(selectedCount())
+          clearTimeout(state.revertTimer)
+          state.revertTimer = setTimeout(resetRevertArm, 4000)
+          return
+        }
+        resetRevertArm()
+        let removed = 0
+        let restored = 0
+        for (const [key, ids] of [...state.sel]) {
+          const meta = state.meta.get(key)
+          const picked2 = revertableIds(key)
+          if (!meta || !ids.size || !picked2.length) continue
+          const answer = await api.plugin.request('diff.revert', { gen: state.gen, root: meta.root, path: meta.path, ids: picked2 })
+          // Earlier files of the same pick may already be written: reload before saying why.
+          if (answer.stale) {
+            await load()
+            return syncSel(L.stale)
+          }
+          if (answer.error) {
+            await load()
+            return syncSel(localize(answer.error))
+          }
+          removed += answer.removed || 0
+          restored += answer.restored || 0
+        }
+        state.sel.clear()
+        state.anchor = null
+        offerUndo()
+        await load()
+        syncSel(L.revertDone({ removed, restored }))
+      }
+
+      $('sel-undo').onclick = async () => {
+        const answer = await api.plugin.request('diff.undo', {})
+        state.undoReady = 0
+        clearTimeout(state.undoTimer)
+        // An unchanged snapshot skips the re-render, so the bar has to be folded by hand.
+        if (!answer.ok) return syncSel(L.undoGone)
+        syncSel('')
+        await load()
       }
 
       // The picks are already in the document: a plain-lines stand-in for the moment the

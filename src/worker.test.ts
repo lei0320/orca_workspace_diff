@@ -1,7 +1,7 @@
 // End-to-end on a throwaway multi-repo folder: the worker shells out to real git and answers the
 // two requests the panel makes. `orca plugin test .` runs it.
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -366,5 +366,83 @@ test('an unborn repository still lists staged files, and diff.copy routes around
   } finally {
     delete process.env.WORKSPACE_DIFF_CLIP
   }
+  await worker.deactivate()
+})
+
+// VS Code's Revert Selected Ranges and GitLens's Restore Changes both write the working tree,
+// so these cases check the file on disk, not only the answer.
+test('reverts picked rows in one write, undoes it, and restores the whole file', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
+  const dir = repo(join(root, 'app'), { 'a.ts': 'one\ntwo\nthree\nfour\n' })
+  const file = join(dir.path, 'a.ts')
+  // One replaced line in the middle, one line deleted at the end.
+  writeFileSync(file, 'one\nTWO\nthree\n')
+
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': {
+        workspaces: [{ id: 'w1', kind: 'worktree', name: 'demo', path: root, branch: 'main', hostId: null }],
+        truncated: false
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const snap = await worker.request('diff.load')
+  const answer = await worker.request('diff.file', { gen: snap.gen, root: dir.path, path: 'a.ts' })
+  const rows = answer.file?.hunks.flatMap((hunk) => hunk.rows) ?? []
+  // The panel's row id: the same formula the picker stores.
+  const id = (row: (typeof rows)[number]) => (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '')
+  const pair = rows.find((row) => row.left?.kind === 'del' && row.right?.kind === 'add')
+  const tail = rows.find((row) => row.left?.kind === 'del' && !row.right)
+  assert.ok(pair && tail, 'the replaced pair and the deleted tail are both in the rows')
+
+  // The pair as one pick: the old line comes back, the new one goes away.
+  const reverted = await worker.request('diff.revert', { gen: snap.gen, root: dir.path, path: 'a.ts', ids: [id(pair)] })
+  assert.equal(reverted.ok, true)
+  assert.deepEqual([reverted.removed, reverted.restored], [1, 1])
+  assert.equal(readFileSync(file, 'utf8'), 'one\ntwo\nthree\n')
+
+  // One step of undo: the bytes the write replaced, back in place.
+  assert.equal((await worker.request('diff.undo', {})).ok, true)
+  assert.equal(readFileSync(file, 'utf8'), 'one\nTWO\nthree\n')
+
+  // A deletion at the end of the file goes back at the end.
+  const restoredTail = await worker.request('diff.revert', { gen: snap.gen, root: dir.path, path: 'a.ts', ids: [id(tail)] })
+  assert.equal(restoredTail.restored, 1)
+  assert.equal(readFileSync(file, 'utf8'), 'one\nTWO\nthree\nfour\n')
+
+  // The whole-file restore ignores the index and takes the file from HEAD.
+  const back = await worker.request('diff.restore', { gen: snap.gen, root: dir.path, path: 'a.ts' })
+  assert.equal(back.ok, true)
+  assert.equal(readFileSync(file, 'utf8'), 'one\ntwo\nthree\nfour\n')
+
+  // A file the agent edited since the snapshot is refused, not mangled.
+  writeFileSync(file, 'one\nCHANGED ELSEWHERE\nthree\nfour\n')
+  const stale = await worker.request('diff.revert', { gen: snap.gen, root: dir.path, path: 'a.ts', ids: [id(pair)] })
+  assert.equal(stale.error, 'stale')
+  assert.equal(readFileSync(file, 'utf8'), 'one\nCHANGED ELSEWHERE\nthree\nfour\n')
+  const noRef = await worker.request('diff.restore', { gen: snap.gen, root: dir.path, path: 'a.ts', ref: '-x' })
+  assert.equal(noRef.error, 'no_ref')
+
+  // CRLF and the missing end-of-file newline both survive a revert: git diff shows neither.
+  writeFileSync(file, 'one\r\nTWO\r\nthree\r\n')
+  const crlf = await worker.request('diff.file', { gen: snap.gen, root: dir.path, path: 'a.ts' })
+  const crlfRows = crlf.file?.hunks.flatMap((hunk) => hunk.rows) ?? []
+  const crlfPair = crlfRows.find((row) => row.left?.kind === 'del' && row.right?.kind === 'add')
+  assert.ok(crlfPair)
+  await worker.request('diff.revert', { gen: snap.gen, root: dir.path, path: 'a.ts', ids: [id(crlfPair)] })
+  assert.equal(readFileSync(file, 'utf8'), 'one\r\ntwo\r\nthree\r\n')
+
+  // An untracked file has no HEAD version: a picked line is just deleted; the file is not.
+  writeFileSync(join(dir.path, 'new.txt'), 'a\nb\n')
+  const fresh = await worker.request('diff.load')
+  const added = await worker.request('diff.file', { gen: fresh.gen, root: dir.path, path: 'new.txt' })
+  const addedIds = (added.file?.hunks.flatMap((hunk) => hunk.rows) ?? []).map(id)
+  assert.deepEqual(addedIds, ['-1', '-2'])
+  const cut = await worker.request('diff.revert', { gen: fresh.gen, root: dir.path, path: 'new.txt', ids: ['-2'] })
+  assert.equal(cut.ok, true)
+  assert.equal(readFileSync(join(dir.path, 'new.txt'), 'utf8'), 'a\n')
+
   await worker.deactivate()
 })

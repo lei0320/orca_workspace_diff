@@ -34,6 +34,14 @@
 - **文件历史**：这个文件被哪些提交改过，每条都能当 diff 打开。
 - **stash 列表**（GitLens 风格），每个 stash 里的文件都能单独看 diff。
 
+**把改动撤回去**
+
+- **撤销选中的行**。在改动块上选行，点**撤销**：每个文件只写一次，只有选中的那些行动——新增行消失，删除行回到原位（替换行两件事一起做）。提交和 stash 是「看历史」，不是未完成的工作，所以那些行不给撤销。
+- **怎么写都不会把文件弄坏**。worker 先重读文件，逐行核对面板当时显示的内容（agent 期间改过就返回 `stale` 拒绝，而不是写坏），保留 diff 里根本看不到的 CRLF 和文件末尾换行，一次写入，并把原字节备份到 `.git/orca-workspace-diff/`。全程不进暂存区。
+- **整份文件退回**。任何已跟踪文件的标题栏都有退回按钮：点两下，文件回到 `HEAD` 的内容（`git restore --worktree`，不动索引）。
+- **一步后悔**：两种写操作之后，选区条会给出 30 秒的「撤销这次写入」，把之前的字节原样写回。
+- 冲突中、二进制、已删除、过大的文件都会带原因拒绝；仓库处在 merge / rebase / cherry-pick / revert 中间也拒绝。
+
 **把代码交给 agent**
 
 - 选行（⌘/Ctrl 点击或拖框扫选），然后 **添加到对话**、**复制**，或**拖拽手柄**丢进输入框：选区会变成一段 ` ```diff ` 代码块，写明文件路径（若来自历史视图，还会写明 commit）。
@@ -54,7 +62,7 @@
 从 GitHub 安装 —— Orca 会先打印一个 approval fingerprint，列出它将被授予的权限；加 `--approve` 再跑一次表示接受：
 
 ```bash
-orca plugin install lei0320/orca_workspace_diff --ref v0.19.1
+orca plugin install lei0320/orca_workspace_diff --ref v0.20.0
 orca plugin install lei0320/orca_workspace_diff --approve <fingerprint>
 ```
 
@@ -120,7 +128,7 @@ orca plugin shot . --panel workspace-diff --theme dark --out /tmp/shot.png
 - 面板展示的是未提交的改动（工作区 + 暂存区 vs `HEAD`，外加未跟踪文件），不是分支区间 diff。
 - 远程工作区只识别并提示，不浏览。
 - 二进制文件、仅权限变化的改动只做说明，不显示 diff；merge commit 没有唯一的双列对照，会给出提示。
-- 它是查看器：不做暂存、提交、编辑。
+- 只写「撤回」这一类操作：撤销选中的行、整份文件退回 `HEAD`、以及一步后悔。不做暂存、不做提交、不做编辑。
 
 ## 许可证
 

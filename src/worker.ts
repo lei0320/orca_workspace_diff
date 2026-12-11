@@ -4,10 +4,10 @@
 // panel asks for one file's rows at a time from the cache the snapshot filled.
 import { spawn } from 'node:child_process'
 import { watch, type FSWatcher } from 'node:fs'
-import { readFile, readdir, realpath, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { basename, join, relative, resolve } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { addedFileDiff, formatSelection, parseDiff, type BlameAnswer, type ContextAnswer, type FileDiff, type Selection } from './diff'
+import { addedFileDiff, formatSelection, parseDiff, type BlameAnswer, type ContextAnswer, type FileDiff, type Row, type Selection } from './diff'
 import { decorateFile } from './highlight'
 
 // Orca's frames cannot write the system clipboard, and a chat's composer is not plugin-reachable,
@@ -62,6 +62,13 @@ declare module 'orca' {
     'diff.stash': { input: { gen: number; root: string; path: string; ref: string }; output: FileAnswer }
     /** Small ad-hoc copies (a file path): the panel frame blocks the clipboard, the worker does not. */
     'diff.copy': { input: { text: string }; output: { copied: boolean; error?: string } }
+    /** GitLens / VS Code `Revert Selected Ranges`: the picked rows go back to their HEAD text.
+     *  `ids` are the panel's row ids (`oldN-newN`), so the worker reverts the rows it cached. */
+    'diff.revert': { input: { gen: number; root: string; path: string; ids: string[] }; output: WriteAnswer }
+    /** `Restore Changes`: the whole worktree file back to one revision (HEAD by default). */
+    'diff.restore': { input: { gen: number; root: string; path: string; ref?: string }; output: WriteAnswer }
+    /** The one step of undo a write keeps in reach. */
+    'diff.undo': { input: {}; output: { ok: boolean } }
   }
   interface PluginPanelEvents {
     /** A file of one of the workspace's repositories changed on disk, so the panel can reload. */
@@ -94,6 +101,8 @@ export type StashAnswer = {
 }
 /** `sent: false` keeps the text so the panel can copy it instead. */
 export type SelectionAnswer = { text: string; sent: boolean; agent?: string; copied?: boolean; canType?: boolean; error?: string }
+/** A write to the working tree: how many lines went back, how many came out. */
+export type WriteAnswer = { stale?: boolean; ok?: boolean; error?: string; removed?: number; restored?: number }
 
 const MAX_DIRS = 2000
 const MAX_DEPTH = 8
@@ -396,6 +405,102 @@ async function bounded(file: FileDiff, root: string, path: string, tail = true):
   return { file: { ...whole, hunks }, truncated }
 }
 
+/** A row's id in the panel (`oldN-newN`): the same string the picker keeps, so a request
+ *  names rows the worker already has instead of shipping their text back. */
+const rowId = (row: Row) => (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '')
+const stripCr = (line: string) => line.replace(/\r$/, '')
+
+// The bytes the last write replaced: one undo, which is what a mis-aimed revert needs.
+let lastWrite: { file: string; bytes: Buffer } | null = null
+
+/** A merge, rebase or cherry-pick in flight owns the index: a hand edit would confuse it. */
+async function inConflict(root: string): Promise<boolean> {
+  for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'rebase-merge', 'rebase-apply']) {
+    const out = await git(root, ['rev-parse', '--git-path', marker])
+    if (out.code !== 0) continue
+    if (await stat(resolve(root, out.stdout.trim())).catch(() => null)) return true
+  }
+  return false
+}
+
+/** Keeps the replaced bytes under .git, so a wrong write is one copy away from undone. */
+async function backup(root: string, path: string, bytes: Buffer): Promise<void> {
+  const dir = await git(root, ['rev-parse', '--git-dir'])
+  const folder = join(resolve(root, dir.code === 0 ? dir.stdout.trim() : '.git'), 'orca-workspace-diff')
+  await mkdir(folder, { recursive: true })
+  await writeFile(join(folder, path.replace(/[^\w.-]+/g, '_').slice(-60) + '.bak'), bytes)
+}
+
+/**
+ * Undo the picked rows in one write: added lines come out, deleted lines go back where the
+ * line that still follows them says they belong. Every touched row is checked against the
+ * file on disk first, so a file the agent edited since the snapshot is refused, not mangled.
+ */
+async function revertRows(root: string, path: string, file: FileDiff, ids: string[]): Promise<WriteAnswer> {
+  if (await inConflict(root)) return { error: 'conflict' }
+  if (file.binary) return { error: 'binary' }
+  // A deleted file has no lines to edit: restoring it whole is `diff.restore`'s job.
+  if (file.status === 'D') return { error: 'file_deleted' }
+  const full = resolve(root, path)
+  const info = await stat(full).catch(() => null)
+  if (!info?.isFile() || info.size > MAX_FILE_BYTES) return { error: 'file_changed' }
+  const bytes = await readFile(full)
+  if (bytes.includes(0)) return { error: 'binary' }
+  const text = bytes.toString('utf8')
+  // Keep the file's own line endings and end-of-file newline: git diff shows neither.
+  const cr = text.includes('\r\n') ? '\r' : ''
+  const body = text.split('\n')
+  const finalNewline = body.length > 1 && body[body.length - 1] === ''
+  if (finalNewline) body.pop()
+
+  const want = new Set(ids)
+  const rows = file.hunks.flatMap((hunk) => hunk.rows)
+  const drop = new Set<number>()
+  const put = new Map<number, string[]>()
+  let removed = 0
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    if (!want.has(rowId(row))) continue
+    if (row.right?.kind === 'add') {
+      const at = row.right.n - 1
+      if (stripCr(body[at] ?? '') !== row.right.text) return { error: 'stale' }
+      drop.add(at)
+      removed++
+    }
+    // A paired del+add row is one pick: the deleted line replaces the added one in place.
+    if (row.left?.kind === 'del') {
+      let at = body.length
+      let expect: string | null = null
+      for (let j = i + 1; j < rows.length; j++) {
+        const right = rows[j].right
+        if (!right) continue
+        at = right.n - 1
+        expect = right.text
+        break
+      }
+      // The line that still follows the gap is the drift gate for a line coming back.
+      if (expect !== null && stripCr(body[at] ?? '\u0000') !== expect) return { error: 'stale' }
+      put.set(at, [...(put.get(at) ?? []), row.left.text + cr])
+    }
+  }
+  if (!drop.size && !put.size) return { error: 'nothing' }
+
+  const out: string[] = []
+  let restored = 0
+  for (let i = 0; i <= body.length; i++) {
+    const back = put.get(i)
+    if (back) {
+      out.push(...back)
+      restored += back.length
+    }
+    if (i < body.length && !drop.has(i)) out.push(body[i])
+  }
+  await backup(root, path, bytes)
+  await writeFile(full, Buffer.from(out.join('\n') + (finalNewline ? '\n' : ''), 'utf8'))
+  lastWrite = { file: full, bytes }
+  return { ok: true, removed, restored }
+}
+
 export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('diff.load', async () => {
     try {
@@ -598,6 +703,38 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (typeof text !== 'string' || !text.trim()) return { copied: false, error: 'empty_selection' }
     if (text.length > MAX_ANSWER_CHARS) return { copied: false, error: 'too_large' }
     return { copied: await copyToSystemClipboard(text) }
+  })
+
+  // GitLens's `Restore Changes`: the whole file back to one revision, worktree only — the
+  // index keeps whatever the reader staged, exactly like VS Code's restore.
+  orca.panels.handle('diff.restore', async ({ gen, root, path, ref }) => {
+    if (gen !== cache.gen) return { stale: true }
+    const target = (ref ?? '').trim() || 'HEAD'
+    if (target.startsWith('-') || !/^[A-Za-z0-9._/~^@{}-]{1,200}$/.test(target)) return { error: 'no_ref' }
+    if ((await git(root, ['rev-parse', '--verify', '--quiet', target + '^{commit}'])).code !== 0) return { error: 'no_ref' }
+    const full = resolve(root, path)
+    const before = await readFile(full).catch(() => null)
+    if (before) await backup(root, path, before)
+    const out = await git(root, ['restore', '--source=' + target, '--worktree', '--', path])
+    // An untracked path is not in any revision: git says so, and nothing was written.
+    if (out.code !== 0) return { error: 'restore_failed' }
+    if (before) lastWrite = { file: full, bytes: before }
+    return { ok: true }
+  })
+
+  orca.panels.handle('diff.revert', async ({ gen, root, path, ids }) => {
+    if (gen !== cache.gen) return { stale: true }
+    const cached = (cache.repos.get(root) ?? []).find((candidate) => candidate.path === path)
+    if (!cached) return { error: 'file_changed' }
+    if (!Array.isArray(ids) || !ids.length) return { error: 'nothing' }
+    return revertRows(root, path, cached, ids)
+  })
+
+  orca.panels.handle('diff.undo', async () => {
+    if (!lastWrite) return { ok: false }
+    await writeFile(lastWrite.file, lastWrite.bytes)
+    lastWrite = null
+    return { ok: true }
   })
 
   orca.panels.handle('diff.commit', async ({ gen, root, path, hash }) => {
