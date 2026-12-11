@@ -4,8 +4,8 @@
 // panel asks for one file's rows at a time from the cache the snapshot filled.
 import { spawn } from 'node:child_process'
 import { watch, type FSWatcher } from 'node:fs'
-import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
-import { basename, join, relative, resolve } from 'node:path'
+import { mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { addedFileDiff, formatSelection, parseDiff, rowId, type BlameAnswer, type ContextAnswer, type FileDiff, type Row, type Selection } from './diff'
 import { decorateFile } from './highlight'
@@ -20,10 +20,14 @@ function copyToSystemClipboard(text: string): Promise<boolean> {
     (process.platform === 'darwin' ? 'pbcopy' : process.platform === 'win32' ? 'clip' : 'wl-copy')
   return new Promise((resolve) => {
     const child = spawn(command, [], { stdio: ['pipe', 'ignore', 'ignore'] })
+    // A command that exits before reading (or never started) makes the write fail on stdin:
+    // an unhandled stream error there would take the whole worker down.
+    child.stdin.on('error', () => {})
     child.on('error', () => {
       if (process.platform === 'linux' && !process.env.WORKSPACE_DIFF_CLIP) {
         // wl-copy is absent on X11; try xclip before giving up.
         const xclip = spawn('xclip', ['-selection', 'clipboard'], { stdio: ['pipe', 'ignore', 'ignore'] })
+        xclip.stdin.on('error', () => {})
         xclip.on('error', () => resolve(false))
         xclip.on('exit', (code) => resolve(code === 0))
         xclip.stdin.end(text)
@@ -269,7 +273,9 @@ async function repoFiles(root: string): Promise<{ files: FileDiff[]; truncated?:
     // would be, and `git diff <tree>` covers staged and worktree files exactly like `git diff HEAD`.
     out = await git(root, ['diff', EMPTY_TREE, '--no-color', '--no-ext-diff', '-U3'])
   }
-  if (out.code !== 0 && status.code !== 0) return { files: [], error: (out.stderr || status.stderr).trim() }
+  // Neither `git diff HEAD` nor the empty-tree diff worked: say so, or a broken repository
+  // would render as a clean one.
+  if (out.code !== 0) return { files: [], error: (out.stderr || status.stderr || 'diff_failed').trim() }
   const files = parseDiff(out.stdout)
   const untracked = untrackedPaths(status.stdout).slice(0, MAX_FILES)
   // Untracked files diff in parallel: reading N new files must not be one-by-one.
@@ -435,13 +441,14 @@ const state = {
   // The bytes each write replaced, newest last: one undo step puts back the latest write, so a
   // pick that spanned files comes back one file per click. `wrote` is what the write left
   // behind: undo refuses when the file moved on since.
-  undo: [] as { file: string; bytes: Buffer; wrote: Buffer | null }[],
+  // `bytes: null` means the write created the file: undo removes it again.
+  undo: [] as { file: string; bytes: Buffer | null; wrote: Buffer | null }[],
   blame: new Map<string, BlameAnswer>(),
   watchers: new Map<string, FSWatcher>()
 }
 // Bounded: a long review session must not hold every replaced byte of it.
 const MAX_UNDO = 20
-function pushUndo(entry: { file: string; bytes: Buffer; wrote: Buffer | null }): void {
+function pushUndo(entry: { file: string; bytes: Buffer | null; wrote: Buffer | null }): void {
   state.undo.push(entry)
   if (state.undo.length > MAX_UNDO) state.undo.shift()
 }
@@ -574,7 +581,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!workspaceId || !root || !path) return { opened: false }
     // Orca's editor takes a path inside the workspace, not the absolute one the repository has.
     const inside = relative(state.root, join(root, path))
-    if (!state.root || inside.startsWith('..')) return { opened: false, error: 'outside_workspace' }
+    // `..foo` at the workspace root is inside it: only a real parent step is outside.
+    if (!state.root || isAbsolute(inside) || inside === '..' || inside.startsWith('..' + sep)) return { opened: false, error: 'outside_workspace' }
     try {
       await orca.host.call('editor.open', { workspaceId, path: inside })
       return { opened: true }
@@ -802,7 +810,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       const out = await git(root, ['restore', '--source=' + target, '--worktree', '--', path])
       // An untracked path is not in any revision: git says so, and nothing was written.
       if (out.code !== 0) return { error: 'restore_failed' }
-      if (before) pushUndo({ file: full, bytes: before, wrote: await readFile(full).catch(() => null) })
+      // Even when there was no file to back up (a deleted path being restored) the write is
+      // undoable — as a removal — or the bar would offer an older, unrelated undo instead.
+      pushUndo({ file: full, bytes: before, wrote: await readFile(full).catch(() => null) })
       return { ok: true }
     })
   )
@@ -828,7 +838,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { ok: false, error: 'stale', remaining: state.undo.length }
     }
     state.undo.pop()
-    await writeFile(last.file, last.bytes)
+    if (last.bytes) await writeFile(last.file, last.bytes)
+    else await rm(last.file, { force: true })
     return { ok: true, file: last.file, remaining: state.undo.length }
   })
 

@@ -1,7 +1,7 @@
 // End-to-end on a throwaway multi-repo folder: the worker shells out to real git and answers the
 // two requests the panel makes. `orca plugin test .` runs it.
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -702,5 +702,74 @@ test('reverts picked rows in one write, undoes it, and restores the whole file',
   assert.equal(midRebase.error, 'conflict')
   rmSync(join(dir.path, '.git', 'rebase-apply'), { recursive: true })
 
+  await worker.deactivate()
+})
+
+// Undo used to skip a restore that had nothing to back up (a deleted file being recreated), so
+// the bar's Undo button silently reverted an older, unrelated write instead.
+test('restoring a deleted file is undoable: undo removes it again', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
+  const dir = repo(join(root, 'app'), { 'gone.ts': 'a\nb\n' })
+  const file = join(dir.path, 'gone.ts')
+  rmSync(file)
+
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'w1', kind: 'worktree', name: 'demo', path: root, branch: 'main', hostId: null }], truncated: false }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const snap = await worker.request('diff.load')
+  const back = await worker.request('diff.restore', { gen: snap.gen, root: dir.path, path: 'gone.ts' })
+  assert.equal(back.ok, true)
+  assert.equal(readFileSync(file, 'utf8'), 'a\nb\n')
+  const undo = await worker.request('diff.undo', {})
+  assert.equal(undo.ok, true)
+  assert.equal(existsSync(file), false, 'undo put the tree back the way the write found it')
+  await worker.deactivate()
+})
+
+// `..foo` in the workspace root is a name, not a parent step.
+test('a file named with two dots stays inside the workspace', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
+  const dir = repo(join(root, 'app'), { 'a.ts': 'x\n' })
+  writeFileSync(join(dir.path, '..foo'), 'y\n')
+
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'w1', kind: 'worktree', name: 'demo', path: root, branch: 'main', hostId: null }], truncated: false },
+      'editor.open': { opened: true }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  await worker.request('diff.load')
+  assert.deepEqual(await worker.request('diff.open', { workspaceId: 'w1', root: dir.path, path: '..foo' }), { opened: true })
+  assert.deepEqual(host.callsOf('editor.open'), [{ workspaceId: 'w1', path: 'app/..foo' }])
+  await worker.deactivate()
+})
+
+// A clipboard command that dies before reading its stdin used to raise an unhandled EPIPE,
+// which takes the whole worker down.
+test('a clipboard command that exits early does not crash the worker', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
+  repo(join(root, 'app'), { 'a.ts': 'x\n' })
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': { workspaces: [{ id: 'w1', kind: 'worktree', name: 'demo', path: root, branch: 'main', hostId: null }], truncated: false }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  process.env.WORKSPACE_DIFF_CLIP = 'false' // exits at once, never reads stdin
+  try {
+    const big = 'x'.repeat(200_000)
+    assert.equal((await worker.request('diff.copy', { text: big })).copied, false)
+    // Still answering: the failed write did not take the process with it.
+    assert.ok((await worker.request('diff.load')).gen > 0)
+  } finally {
+    delete process.env.WORKSPACE_DIFF_CLIP
+  }
   await worker.deactivate()
 })
