@@ -21,6 +21,8 @@ An Orca workspace is often several repositories at once (services, apps, a vendo
 - **Expandable context.** Every gap between hunks carries a band that reveals 40 more lines per click (16 more levels), or the rest of the gap with Shift-click. The tail band reaches the end of the file.
 - **Ignore whitespace.** Re-runs `git diff -w` per file.
 - **Syntax highlighting** for ~30 languages via Shiki (the engine behind VS Code), tokens carrying both light and dark colors so a theme flip is one CSS variable.
+- **Editor typography.** Code cells follow the editor's font, size and ligatures (`editor.readTypography`), updating live when they change.
+- **Slab rendering.** A 4,000-row diff paints its first ~900 rows and grows as you scroll; rows nobody scrolls to are never built. Search and hunk jumps finish the table first.
 - **Stay live.** Each repository is watched (`fs.watch`, 400 ms debounce); a session that writes or commits updates an open panel within a second, without losing the scroll position.
 - **Jump between changes.** `↑`/`↓` walk every hunk of every loaded file, unfold the file they land in, flash the row, and wrap at the ends like VS Code's F7.
 

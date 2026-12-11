@@ -688,8 +688,20 @@
         width: 100%;
         border-collapse: collapse;
         font: 12px/1.6 var(--mono);
-        font-variant-ligatures: none;
+        font-family: var(--ed-font, var(--mono));
+        font-size: var(--ed-size, 12px);
+        font-variant-ligatures: var(--ed-lig, none);
         tab-size: 4;
+      }
+      /* The slab marker of a lazily built table: `… 900 more lines`, auto-rendered on approach. */
+      td.moreband {
+        padding: 1px 10px;
+        color: var(--ln);
+        background: var(--surface-1);
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       td.num {
         padding: 0 7px;
@@ -1283,6 +1295,7 @@
             wsTitle: '忽略空白变化',
             searchTitle: '搜索 diff 内容（回车跳到下一处）',
             searchNone: '无匹配',
+            moreRows: (n) => `还有 ${n} 行`,
             treeTitle: '按文件夹分组',
             uncommitted: '未提交',
             blameOpen: '点开这个提交',
@@ -1369,6 +1382,7 @@
             wsTitle: 'Ignore whitespace changes',
             searchTitle: 'Search the diff content (Enter jumps to the next match)',
             searchNone: 'No matches',
+            moreRows: (n) => `${n} more lines`,
             treeTitle: 'Group by folder',
             uncommitted: 'Uncommitted',
             blameOpen: 'Open this commit',
@@ -1469,6 +1483,7 @@
         token: 0,
         queue: [],
         inflight: 0,
+        scrollTarget: null,
         loaded: {},
         sections: new Map(),
         // Picked rows, per file: the ids chosen, the rows behind them, and repo/path.
@@ -1789,43 +1804,84 @@
         }
         const table = el('table', state.split ? 'split' : 'inline')
         table.append(colgroup, tbody)
-        // The lines git skipped between hunks, one expand band per gap. Old and new
-        // line numbers both move with the rows, so each band can fetch its own lines.
-        // The first hunk's band (lines above it) comes free from 0; the file's tail is
-        // a gap too — the worker reports it as `after`.
-        let prevLeft = 0
-        let prevRight = 0
         // A commit-diff view has no expand bands: gap lines would come from the worktree, not
         // that commit, so the bands would lie.
         const bands = !key.includes('\u0001')
-        for (let h = 0; h < file.hunks.length; h++) {
-          const hunk = file.hunks[h]
-          const first = hunk.rows[0]
-          if (first) {
-            const gaps = [first.left ? first.left.n - prevLeft - 1 : -1, first.right ? first.right.n - prevRight - 1 : -1]
-            const gap = gaps.filter((n) => n >= 0).reduce((a, b) => Math.min(a, b), Infinity)
-            if (gap > 0 && bands) tbody.append(gapRow(gap, prevRight + 1, prevLeft + 1, h, key))
+        const totalRows = file.hunks.reduce((sum, hunk) => sum + hunk.rows.length, 0)
+        // Big files paint in slabs: the first ~900 rows now, the rest when the marker row
+        // comes near the viewport. Rows a diff never scrolls to are never built at all.
+        const SLAB = 900
+        const prog = { h: 0, r: 0, pl: 0, pr: 0, rows: 0 }
+        const emit = (budget) => {
+          let spent = 0
+          while (prog.h < file.hunks.length && spent < budget) {
+            const hunk = file.hunks[prog.h]
+            if (prog.r === 0) {
+              const first = hunk.rows[0]
+              if (first) {
+                const gaps = [first.left ? first.left.n - prog.pl - 1 : -1, first.right ? first.right.n - prog.pr - 1 : -1]
+                const gap = gaps.filter((n) => n >= 0).reduce((a, b) => Math.min(a, b), Infinity)
+                if (gap > 0 && bands) tbody.append(gapRow(gap, prog.pr + 1, prog.pl + 1, prog.h, key))
+              }
+              // A hunk that continues the lines above it (a gap fully expanded, or a diff that
+              // starts at the top of the file) is not its own hunk any more — GitHub drops the
+              // `@@` row there, and so does git when -U grows enough to merge hunks.
+              const glued = first && [first.left, first.right].every(
+                (side, i) => !side || side.n === ((i ? prog.pr : prog.pl) + 1)
+              ) && ((first.left ? prog.pl : 0) > 0 || (first.right ? prog.pr : 0) > 0)
+              if (!glued) {
+                const tr = el('tr')
+                const td = el('td', 'hunk', hunk.header)
+                td.colSpan = state.split ? 4 : 3
+                tr.append(td)
+                tbody.append(tr)
+              }
+            }
+            while (prog.r < hunk.rows.length && spent < budget) {
+              const row = hunk.rows[prog.r]
+              if (row.left) prog.pl = row.left.n
+              if (row.right) prog.pr = row.right.n
+              state.split ? tbody.append(rowEl(row, key, prog.h)) : inlineRows(row, tbody, key, prog.h)
+              prog.r++
+              prog.rows++
+              spent++
+            }
+            if (prog.r === hunk.rows.length) {
+              prog.h++
+              prog.r = 0
+            }
           }
-          // A hunk that continues the lines above it (a gap fully expanded, or a diff that
-          // starts at the top of the file) is not its own hunk any more — GitHub drops the
-          // `@@` row there, and so does git when -U grows enough to merge hunks.
-          const glued = first && [first.left, first.right].every(
-            (side, i) => !side || side.n === ((i ? prevRight : prevLeft) + 1)
-          ) && ((first.left ? prevLeft : 0) > 0 || (first.right ? prevRight : 0) > 0)
-          if (!glued) {
-            const tr = el('tr')
-            const td = el('td', 'hunk', hunk.header)
-            td.colSpan = state.split ? 4 : 3
-            tr.append(td)
-            tbody.append(tr)
+          const done = prog.h === file.hunks.length
+          if (done && file.after && bands) {
+            tbody.append(gapRow(file.after, prog.pr + 1, prog.pl + 1, file.hunks.length, key))
           }
-          for (const row of hunk.rows) {
-            if (row.left) prevLeft = row.left.n
-            if (row.right) prevRight = row.right.n
-            state.split ? tbody.append(rowEl(row, key, h)) : inlineRows(row, tbody, key, h)
-          }
+          return done
         }
-        if (file.after && bands) tbody.append(gapRow(file.after, prevRight + 1, prevLeft + 1, file.hunks.length, key))
+        if (totalRows <= SLAB * 2) {
+          emit(Infinity)
+        } else {
+          emit(SLAB)
+          const marker = el('tr', 'morerow')
+          const cell = el('td', 'moreband', L.moreRows(totalRows - prog.rows))
+          cell.colSpan = state.split ? 4 : 3
+          marker.append(cell)
+          table.__sentinel = marker
+          table.__chunk = () => {
+            const done = emit(SLAB)
+            if (done) {
+              chunkObserver.unobserve(marker)
+              marker.remove()
+              table.__sentinel = null
+              table.__chunk = null
+            } else {
+              cell.textContent = L.moreRows(totalRows - prog.rows)
+              tbody.append(marker)
+            }
+            return done
+          }
+          tbody.append(marker)
+          chunkObserver.observe(marker)
+        }
         const wrap = el('div', 'tblwrap')
         wrap.append(table)
         return wrap
@@ -2062,6 +2118,7 @@
         if (answer.error) return body.append(el('div', 'note', answer.error))
         body.append(diffTable(answer.file, key))
         if (answer.truncated) body.append(el('div', 'note', L.truncated))
+        settle()
       }
 
       // Re-draws a file's section in whatever view it is in right now. A worktree answer that
@@ -2123,12 +2180,50 @@
         }
       }
 
+      // A lazily built table renders its next slab when its marker row comes near the
+      // viewport, so a 10,000-row diff only ever holds the rows the reader scrolled past.
+      const chunkObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue
+            const table = entry.target.closest('table')
+            if (table && table.__chunk) table.__chunk()
+          }
+        },
+        { rootMargin: '900px 0px' }
+      )
+
+      // Finish the slabs that cover what the reader is about to see (scroll restores,
+      // section opens). `flushAll` instead builds every pending row — the honest state for
+      // search and hunk navigation, which walk the whole table.
+      function settle() {
+        // While a reload restores the reader's scroll target, slabs must cover THAT spot,
+        // not the clamped position the half-built page currently sits at.
+        const base = state.scrollTarget != null
+          ? state.scrollTarget
+          : document.scrollingElement
+            ? document.scrollingElement.scrollTop
+            : 0
+        const need = base + window.innerHeight * 2
+        for (const table of document.querySelectorAll('#diff table.split, #diff table.inline')) {
+          if (!table.__chunk) continue
+          while (table.__sentinel && table.__sentinel.getBoundingClientRect().top < need) table.__chunk()
+        }
+      }
+
+      function flushAll() {
+        for (const table of document.querySelectorAll('#diff table.split, #diff table.inline')) {
+          while (table.__chunk) table.__chunk()
+        }
+      }
+
       function applySearch() {
         // A re-render destroyed the marks, but not the reader's place: remember the row.
         const prevRow = state.hits[state.hitCur]?.closest('tr')
         const prevAt = prevRow ? prevRow.dataset.key + '\u0001' + prevRow.dataset.row : ''
         clearHits()
         const q = state.search.trim().toLowerCase()
+        if (q) flushAll()
         let count = 0
         if (q) {
           for (const pane of document.querySelectorAll('#diff td.code')) {
@@ -2485,6 +2580,13 @@
             // A reload already reset the counters; a stale job must not decrement the new ones.
             if (token !== state.token) return
             state.inflight--
+            // The queue drained: the page is fully built, so the exact scroll restore can
+            // land on it now (slabs covering the target were flushed as each file filled).
+            if (!state.queue.length && !state.inflight) {
+              const target = state.scrollTarget
+              state.scrollTarget = null
+              if (target != null && document.scrollingElement) document.scrollingElement.scrollTop = target
+            }
             pump()
           })
         }
@@ -2510,6 +2612,8 @@
         state.queue = []
         state.inflight = 0
         state.sections = new Map()
+        // A view rebuild has no scroll target to honor: only load() re-arms one.
+        state.scrollTarget = null
         // Rebuilt sections lose their history bodies; the views themselves are transient.
         state.hist.clear()
         $('wsname').textContent = data && data.workspace ? data.workspace.name : L.noWorkspace
@@ -2796,6 +2900,9 @@
         syncSel('')
         const scroll = document.scrollingElement ? document.scrollingElement.scrollTop : 0
         render()
+        // Set after render(): render() clears the target, and the async fillBodies that
+        // follow will flush the slabs covering it.
+        state.scrollTarget = scroll
         if (document.scrollingElement) document.scrollingElement.scrollTop = scroll
       }
 
@@ -3265,6 +3372,8 @@
       // GitLens's Switch Between Changes: jump to the first changed row of each hunk,
       // across every loaded file, wrapping at the ends like VS Code's F7 does.
       function changeAnchors() {
+        // Hunk jumps must be able to land anywhere, so every slab is built first.
+        flushAll()
         const out = []
         let group = ''
         for (const tr of document.querySelectorAll('#diff tr[data-row]')) {
@@ -3441,6 +3550,20 @@
         const dark = Boolean(payload && payload.colorScheme === 'dark')
         document.documentElement.classList.toggle('dark', dark)
       })
+
+      // Follow the file editor's font, size and ligatures, and keep following when the
+      // person changes a setting or zooms. Older Orca hosts do not know the call: keep the CSS.
+      const applyTypography = (typo) => {
+        if (!typo || !typo.cssFontFamily || !typo.fontSize) return
+        const style = document.documentElement.style
+        style.setProperty('--ed-font', typo.cssFontFamily)
+        style.setProperty('--ed-size', typo.fontSize + 'px')
+        style.setProperty('--ed-lig', typo.fontLigatures ? 'common-ligatures' : 'none')
+      }
+      if (api.host && api.host.has && api.host.has('editor.readTypography')) {
+        api.host.call('editor.readTypography').then(applyTypography).catch(() => {})
+        api.on('editor.typography.changed', applyTypography)
+      }
 
       // First paint shows the loading hero; waiting for the first answer leaves a blank panel.
       render()
