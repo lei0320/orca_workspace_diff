@@ -2267,10 +2267,10 @@
       }
 
       /** Marks the matches in the rows already rendered (a shrunk or filtered view). */
-      function markBuilt(q) {
+      function markPanes(panes, q, budget) {
         let count = 0
-        for (const pane of document.querySelectorAll('#diff td.code')) {
-          if (count >= 500) break
+        for (const pane of panes) {
+          if (count >= budget) break
           // One string per pane, so a match may cross the token spans highlighting cut.
           const nodes = []
           const parts = []
@@ -2284,13 +2284,18 @@
           const low = parts.join('').toLowerCase()
           const spans = []
           let idx = low.indexOf(q)
-          while (idx >= 0 && count < 500) {
+          while (idx >= 0 && count < budget) {
             spans.push([idx, idx + q.length])
             count++
             idx = low.indexOf(q, idx + q.length)
           }
           if (spans.length) wrapMatches(nodes, spans)
         }
+        return count
+      }
+
+      function markBuilt(q) {
+        markPanes(document.querySelectorAll('#diff td.code'), q, 500)
         state.hits = [...document.querySelectorAll('#diff mark.hit')]
       }
 
@@ -2310,8 +2315,11 @@
             table.__chunk()
             row = section.querySelector('tr[data-row="' + hit.id + '"]')
           }
-          markBuilt(state.search.trim().toLowerCase())
+          // Only the landing row needs its marks now: re-scanning every built cell per
+          // keystroke is what the worker-side count was meant to spare.
           if (row) {
+            markPanes(row.querySelectorAll('td.code'), state.search.trim().toLowerCase(), 20)
+            state.hits = [...document.querySelectorAll('#diff mark.hit')]
             const mark = row.querySelector('mark.hit')
             if (mark) mark.classList.add('cur')
             row.scrollIntoView({ block: 'center' })
@@ -2761,6 +2769,12 @@
           diffBox.append(fileSection(entry, index, multi))
           if (!state.loaded[key]) state.queue.push({ entry, index, key })
         })
+        // A repository that failed or lost files to a cap says so: silence would read as "clean".
+        for (const repo of repos) {
+          if (state.repo !== 'all' && repo.name !== state.repo) continue
+          if (repo.error) diffBox.append(el('div', 'note', L.fileErr + repo.error))
+          else if (repo.truncated) diffBox.append(el('div', 'note', L.truncated))
+        }
         renderList(files, multi)
         // Files that left the diff must not stay in the collapsed set.
         for (const key of state.collapsed) if (!keys.has(key)) state.collapsed.delete(key)

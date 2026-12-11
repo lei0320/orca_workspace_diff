@@ -86,7 +86,7 @@ export type FileSummary = {
   additions: number
   deletions: number
 }
-export type RepoSummary = { name: string; path: string; files: FileSummary[]; error?: string }
+export type RepoSummary = { name: string; path: string; files: FileSummary[]; truncated?: boolean; error?: string }
 export type DiffSnapshot = {
   gen: number
   workspace: { name: string; branch: string; path: string; workspaceId?: string } | null
@@ -117,7 +117,7 @@ const MAX_ANSWER_CHARS = 300_000
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'target', 'vendor', '.venv', 'venv', 'Pods'])
 
-type GitResult = { code: number; stdout: string; stderr: string }
+type GitResult = { code: number; stdout: string; stderr: string; capped?: boolean }
 
 function git(cwd: string, args: string[], maxBytes = MAX_DIFF_BYTES): Promise<GitResult> {
   return new Promise((done) => {
@@ -128,10 +128,15 @@ function git(cwd: string, args: string[], maxBytes = MAX_DIFF_BYTES): Promise<Gi
     })
     let out = ''
     let err = ''
+    let capped = false
     const timer = setTimeout(() => child.kill('SIGKILL'), 20_000)
     child.stdout.on('data', (chunk: Buffer) => {
       if (out.length < maxBytes) out += chunk.toString('utf8')
-      else child.kill('SIGKILL') // a giant diff: stop reading, keep what arrived
+      else {
+        // A giant diff: stop reading, keep what arrived, and say so up the chain.
+        capped = true
+        child.kill('SIGKILL')
+      }
     })
     child.stderr.on('data', (chunk: Buffer) => {
       if (err.length < 8_000) err += chunk.toString('utf8')
@@ -142,7 +147,7 @@ function git(cwd: string, args: string[], maxBytes = MAX_DIFF_BYTES): Promise<Gi
     })
     child.on('close', (code) => {
       clearTimeout(timer)
-      done({ code: code ?? -1, stdout: out, stderr: err })
+      done({ code: code ?? -1, stdout: out, stderr: err, ...(capped ? { capped } : {}) })
     })
   })
 }
@@ -253,7 +258,7 @@ async function untrackedDiff(root: string, rel: string): Promise<FileDiff> {
   }
 }
 
-async function repoFiles(root: string): Promise<{ files: FileDiff[]; error?: string }> {
+async function repoFiles(root: string): Promise<{ files: FileDiff[]; truncated?: boolean; error?: string }> {
   const [status, diff] = await Promise.all([
     git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']),
     git(root, ['diff', 'HEAD', '--no-color', '--no-ext-diff', '-U3'])
@@ -270,7 +275,9 @@ async function repoFiles(root: string): Promise<{ files: FileDiff[]; error?: str
   // Untracked files diff in parallel: reading N new files must not be one-by-one.
   files.push(...await Promise.all(untracked.map((rel) => untrackedDiff(root, rel))))
   files.sort((a, b) => a.path.localeCompare(b.path))
-  return { files: files.slice(0, MAX_FILES) }
+  // A cut list must not look complete: the panel says that it was cut.
+  const truncated = out.capped === true || files.length > MAX_FILES
+  return { files: files.slice(0, MAX_FILES), ...(truncated ? { truncated } : {}) }
 }
 
 function summarize(file: FileDiff): FileSummary {
@@ -344,13 +351,13 @@ async function snapshot(orca: OrcaWorkerApi): Promise<DiffSnapshot> {
   // Eight repositories at a time: git spawns overlap, one slow repository does not stall the rest.
   for (let start = 0; start < roots.length; start += 8) {
     const batch = await Promise.all(roots.slice(start, start + 8).map(async (repo) => ({ repo, ...(await repoFiles(repo)) })))
-    for (const { repo, files, error } of batch) {
+    for (const { repo, files, error, truncated } of batch) {
       repos.set(repo, files)
       // Two repositories can share a basename (`api` under two folders): the name the panel
       // filters by is the path inside the workspace, which no two repositories can share.
       const name = relative(root, repo) || basename(repo) || repo
       // An `undefined` field is not JSON: leave `error` out rather than set it to nothing.
-      summaries.push({ name, path: repo, files: files.map(summarize), ...(error ? { error } : {}) })
+      summaries.push({ name, path: repo, files: files.map(summarize), ...(truncated ? { truncated } : {}), ...(error ? { error } : {}) })
     }
   }
   cache = { gen, repos }

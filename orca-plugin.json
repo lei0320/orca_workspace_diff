@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "workspace-diff",
   "name": "Workspace Diff",
-  "version": "0.22.0",
+  "version": "0.22.1",
   "description": "Uncommitted changes of every repository in the workspace as a GitHub-style split diff, kept live: word-level highlights (toggleable), per-gap expandable context, a whitespace toggle, per-line blame hover anchored under the hovered side, content search, a folder tree with a per-status filter, GitHub's Viewed marks with auto-fold, copy path / open in editor, per-file commit history, a GitLens-style stash list, and two write actions: revert picked lines, restore a file from HEAD.",
   "engines": {
     "orca": ">=1.4.248"
