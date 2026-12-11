@@ -1329,6 +1329,7 @@
             writeDone: '已写入',
             undoDone: '已恢复到写入前的内容',
             undoGone: '没有可撤销的写入',
+            undoLeft: (n) => `已撤销一个文件，还有 ${n} 个写入可撤销`,
             restore: '退回 HEAD 版本',
             restoreArm: '再次点击确认退回整个文件',
             restoreDone: '文件已退回 HEAD',
@@ -1413,6 +1414,7 @@
             writeDone: 'Written',
             undoDone: 'Restored the file as it was before the write',
             undoGone: 'Nothing to undo',
+            undoLeft: (n) => `Undid one file, ${n} more write${n > 1 ? 's' : ''} to undo`,
             restore: 'Restore HEAD version',
             restoreArm: 'Click again to restore the whole file',
             restoreDone: 'File restored from HEAD',
@@ -3166,12 +3168,18 @@
 
       $('sel-undo').onclick = async () => {
         const answer = await api.plugin.request('diff.undo', {})
+        if (!answer.ok) {
+          state.undoReady = 0
+          clearTimeout(state.undoTimer)
+          return syncSel(L.undoGone)
+        }
+        await load()
+        // A pick that spanned files wrote several files: undo them one click at a time.
+        if (answer.remaining > 0) return syncSel(L.undoLeft(answer.remaining))
         state.undoReady = 0
         clearTimeout(state.undoTimer)
         // An unchanged snapshot skips the re-render, so the bar has to be folded by hand.
-        if (!answer.ok) return syncSel(L.undoGone)
         syncSel('')
-        await load()
       }
 
       // The picks are already in the document: a plain-lines stand-in for the moment the

@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 An [Orca](https://github.com/orca-app/orca) plugin: a right-sidebar panel that shows the uncommitted changes of **every git repository in the focused workspace** as a GitHub-style diff — side-by-side or inline, kept live while your agents edit files.
 
-![Split view, light theme](docs/screenshots/split-light.png)
+![Split view, light theme, with the per-file history / restore / copy / open actions](docs/screenshots/split-light.png)
 
 ![Split view, dark theme](docs/screenshots/split-dark.png)
 
@@ -39,7 +39,7 @@ An Orca workspace is often several repositories at once (services, apps, a vendo
 - **Revert picked lines.** Pick rows on a changed block and hit **Revert**: one write per file, and only the picked rows move — an added line disappears, a deleted line comes back where it was (a replaced pair does both). Commits and stashes are views, not work in progress, so their rows offer nothing to revert.
 - **Safe by construction.** The worker re-reads the file, checks that every picked row still says what the panel showed (an agent writing meanwhile gets a `stale` refusal instead of a mangled file), keeps CRLF and the end-of-file newline that the diff never shows, writes once, and copies the previous bytes under `.git/orca-workspace-diff/`. Nothing is staged.
 - **Restore a whole file.** The header of any tracked file has a restore button: two clicks and the file is back to its `HEAD` content (`git restore --worktree`, the index untouched).
-- **One step of undo** — the bar says *Undo this write* for 30 seconds after either action, and it puts the previous bytes back.
+- **Undo, step by step** — the bar offers *Undo this write* for 30 seconds after either action, and puts the previous bytes back. A pick that spanned files writes several files; undo takes them back one file per click.
 - Conflicted, binary, deleted and oversized files refuse with a reason; a repository in the middle of a merge, rebase, cherry-pick or revert refuses too.
 
 **Handing code to an agent**
@@ -62,7 +62,7 @@ An Orca workspace is often several repositories at once (services, apps, a vendo
 From GitHub — Orca prints an approval fingerprint listing what the plugin would be granted; re-run with it to accept:
 
 ```bash
-orca plugin install lei0320/orca_workspace_diff --ref v0.20.0
+orca plugin install lei0320/orca_workspace_diff --ref v0.20.1
 orca plugin install lei0320/orca_workspace_diff --approve <fingerprint>
 ```
 

@@ -68,7 +68,7 @@ declare module 'orca' {
     /** `Restore Changes`: the whole worktree file back to one revision (HEAD by default). */
     'diff.restore': { input: { gen: number; root: string; path: string; ref?: string }; output: WriteAnswer }
     /** The one step of undo a write keeps in reach. */
-    'diff.undo': { input: {}; output: { ok: boolean } }
+    'diff.undo': { input: {}; output: { ok: boolean; file?: string; remaining?: number } }
   }
   interface PluginPanelEvents {
     /** A file of one of the workspace's repositories changed on disk, so the panel can reload. */
@@ -410,8 +410,9 @@ async function bounded(file: FileDiff, root: string, path: string, tail = true):
 const rowId = (row: Row) => (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '')
 const stripCr = (line: string) => line.replace(/\r$/, '')
 
-// The bytes the last write replaced: one undo, which is what a mis-aimed revert needs.
-let lastWrite: { file: string; bytes: Buffer } | null = null
+// The bytes each write replaced, newest last: one undo step puts back the latest write, so a
+// pick that spanned files comes back one file per click instead of only the file written last.
+const lastWrites: { file: string; bytes: Buffer }[] = []
 
 /** A merge, rebase or cherry-pick in flight owns the index: a hand edit would confuse it. */
 async function inConflict(root: string): Promise<boolean> {
@@ -427,8 +428,10 @@ async function inConflict(root: string): Promise<boolean> {
 async function backup(root: string, path: string, bytes: Buffer): Promise<void> {
   const dir = await git(root, ['rev-parse', '--git-dir'])
   const folder = join(resolve(root, dir.code === 0 ? dir.stdout.trim() : '.git'), 'orca-workspace-diff')
+  // The hash keeps `a/b.txt` and `a_b.txt` from sharing one backup file.
+  const tag = [...path].reduce((hash, ch) => (hash * 31 + ch.charCodeAt(0)) >>> 0, 7).toString(36)
   await mkdir(folder, { recursive: true })
-  await writeFile(join(folder, path.replace(/[^\w.-]+/g, '_').slice(-60) + '.bak'), bytes)
+  await writeFile(join(folder, path.replace(/[^\w.-]+/g, '_').slice(-60) + '.' + tag + '.bak'), bytes)
 }
 
 /**
@@ -497,7 +500,7 @@ async function revertRows(root: string, path: string, file: FileDiff, ids: strin
   }
   await backup(root, path, bytes)
   await writeFile(full, Buffer.from(out.join('\n') + (finalNewline ? '\n' : ''), 'utf8'))
-  lastWrite = { file: full, bytes }
+  lastWrites.push({ file: full, bytes })
   return { ok: true, removed, restored }
 }
 
@@ -709,6 +712,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   // index keeps whatever the reader staged, exactly like VS Code's restore.
   orca.panels.handle('diff.restore', async ({ gen, root, path, ref }) => {
     if (gen !== cache.gen) return { stale: true }
+    if (await inConflict(root)) return { error: 'conflict' }
     const target = (ref ?? '').trim() || 'HEAD'
     if (target.startsWith('-') || !/^[A-Za-z0-9._/~^@{}-]{1,200}$/.test(target)) return { error: 'no_ref' }
     if ((await git(root, ['rev-parse', '--verify', '--quiet', target + '^{commit}'])).code !== 0) return { error: 'no_ref' }
@@ -718,7 +722,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const out = await git(root, ['restore', '--source=' + target, '--worktree', '--', path])
     // An untracked path is not in any revision: git says so, and nothing was written.
     if (out.code !== 0) return { error: 'restore_failed' }
-    if (before) lastWrite = { file: full, bytes: before }
+    if (before) lastWrites.push({ file: full, bytes: before })
     return { ok: true }
   })
 
@@ -731,10 +735,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('diff.undo', async () => {
-    if (!lastWrite) return { ok: false }
-    await writeFile(lastWrite.file, lastWrite.bytes)
-    lastWrite = null
-    return { ok: true }
+    const last = lastWrites.pop()
+    if (!last) return { ok: false }
+    await writeFile(last.file, last.bytes)
+    return { ok: true, file: last.file, remaining: lastWrites.length }
   })
 
   orca.panels.handle('diff.commit', async ({ gen, root, path, hash }) => {

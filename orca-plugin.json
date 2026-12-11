@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "workspace-diff",
   "name": "Workspace Diff",
-  "version": "0.20.0",
+  "version": "0.20.1",
   "description": "Uncommitted changes of every repository in the workspace as a GitHub-style split diff, kept live: word-level highlights (toggleable), per-gap expandable context, a whitespace toggle, per-line blame hover anchored under the hovered side, content search, a folder tree with a per-status filter, GitHub's Viewed marks with auto-fold, copy path / open in editor, per-file commit history, a GitLens-style stash list, and two write actions: revert picked lines, restore a file from HEAD.",
   "engines": {
     "orca": ">=1.4.248"
@@ -11,12 +11,12 @@
   "pluginApi": 1,
   "cover": {
     "path": "docs/screenshots/cover.png",
-    "alt": "The Workspace Diff panel in split view: two repositories, four changed files, and a word-level highlighted change."
+    "alt": "The Workspace Diff panel in split view: two repositories, four changed files, a word-level highlighted change."
   },
   "screenshots": [
     {
       "path": "docs/screenshots/split-light.png",
-      "alt": "Split view in the light theme: per-repository filter chips, a file list with change badges, and hunks that expand context."
+      "alt": "Split view, light theme: repository chips, a file list with badges, expandable context, and history / restore / copy / open per file."
     },
     {
       "path": "docs/screenshots/split-dark.png",

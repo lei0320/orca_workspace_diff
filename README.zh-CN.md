@@ -4,7 +4,7 @@
 
 一个 [Orca](https://github.com/orca-app/orca) 插件：在右侧边栏里，把**当前工作区所有 git 仓库**的未提交改动合成一份 GitHub 风格的 diff —— 双列（左右对照）或单列，并在 agent 改文件时实时更新。
 
-![双列视图，浅色主题](docs/screenshots/split-light.png)
+![双列视图，浅色主题，文件头带历史 / 退回 / 复制 / 打开四个操作](docs/screenshots/split-light.png)
 
 ![双列视图，深色主题](docs/screenshots/split-dark.png)
 
@@ -39,7 +39,7 @@
 - **撤销选中的行**。在改动块上选行，点**撤销**：每个文件只写一次，只有选中的那些行动——新增行消失，删除行回到原位（替换行两件事一起做）。提交和 stash 是「看历史」，不是未完成的工作，所以那些行不给撤销。
 - **怎么写都不会把文件弄坏**。worker 先重读文件，逐行核对面板当时显示的内容（agent 期间改过就返回 `stale` 拒绝，而不是写坏），保留 diff 里根本看不到的 CRLF 和文件末尾换行，一次写入，并把原字节备份到 `.git/orca-workspace-diff/`。全程不进暂存区。
 - **整份文件退回**。任何已跟踪文件的标题栏都有退回按钮：点两下，文件回到 `HEAD` 的内容（`git restore --worktree`，不动索引）。
-- **一步后悔**：两种写操作之后，选区条会给出 30 秒的「撤销这次写入」，把之前的字节原样写回。
+- **逐步后悔**：两种写操作之后，选区条会给出 30 秒的「撤销这次写入」，把之前的字节原样写回。跨多个文件的选区会写多个文件，撤销时一次退回一个。
 - 冲突中、二进制、已删除、过大的文件都会带原因拒绝；仓库处在 merge / rebase / cherry-pick / revert 中间也拒绝。
 
 **把代码交给 agent**
@@ -62,7 +62,7 @@
 从 GitHub 安装 —— Orca 会先打印一个 approval fingerprint，列出它将被授予的权限；加 `--approve` 再跑一次表示接受：
 
 ```bash
-orca plugin install lei0320/orca_workspace_diff --ref v0.20.0
+orca plugin install lei0320/orca_workspace_diff --ref v0.20.1
 orca plugin install lei0320/orca_workspace_diff --approve <fingerprint>
 ```
 

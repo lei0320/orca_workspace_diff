@@ -1,7 +1,7 @@
 // End-to-end on a throwaway multi-repo folder: the worker shells out to real git and answers the
 // two requests the panel makes. `orca plugin test .` runs it.
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
@@ -443,6 +443,35 @@ test('reverts picked rows in one write, undoes it, and restores the whole file',
   const cut = await worker.request('diff.revert', { gen: fresh.gen, root: dir.path, path: 'new.txt', ids: ['-2'] })
   assert.equal(cut.ok, true)
   assert.equal(readFileSync(join(dir.path, 'new.txt'), 'utf8'), 'a\n')
+
+  // A pick that spanned two files writes two files: undo takes them back one per click,
+  // newest first, and reports how many writes are still on the stack.
+  // Drain the writes stacked by the scenarios above, so the stack starts empty here.
+  while ((await worker.request('diff.undo', {})).ok) { /* test scaffolding, not user action */ }
+  writeFileSync(file, 'one\nTWO\nthree\nfour\n')
+  writeFileSync(join(dir.path, 'b.ts'), 'x\nY\n')
+  const two = await worker.request('diff.load')
+  const fa = await worker.request('diff.file', { gen: two.gen, root: dir.path, path: 'a.ts' })
+  const fb = await worker.request('diff.file', { gen: two.gen, root: dir.path, path: 'b.ts' })
+  const rowId2 = (row: (typeof rows)[number]) => (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '')
+  const pa = (fa.file?.hunks.flatMap((hunk) => hunk.rows) ?? []).find((row) => row.right?.kind === 'add')
+  const pb = (fb.file?.hunks.flatMap((hunk) => hunk.rows) ?? []).find((row) => row.right?.kind === 'add')
+  await worker.request('diff.revert', { gen: two.gen, root: dir.path, path: 'a.ts', ids: [rowId2(pa!)] })
+  await worker.request('diff.revert', { gen: two.gen, root: dir.path, path: 'b.ts', ids: [rowId2(pb!)] })
+  const undoB = await worker.request('diff.undo', {})
+  assert.equal(undoB.ok, true)
+  assert.equal(undoB.remaining, 1)
+  assert.ok(String(undoB.file).endsWith('b.ts'))
+  assert.equal(readFileSync(join(dir.path, 'b.ts'), 'utf8'), 'x\nY\n')
+  const undoA = await worker.request('diff.undo', {})
+  assert.equal(undoA.remaining, 0)
+  assert.equal(readFileSync(file, 'utf8'), 'one\nTWO\nthree\nfour\n')
+
+  // A rebase in flight owns the file: restoring would clobber the conflict resolution.
+  mkdirSync(join(dir.path, '.git', 'rebase-apply'))
+  const midRebase = await worker.request('diff.restore', { gen: two.gen, root: dir.path, path: 'a.ts' })
+  assert.equal(midRebase.error, 'conflict')
+  rmSync(join(dir.path, '.git', 'rebase-apply'), { recursive: true })
 
   await worker.deactivate()
 })
