@@ -490,6 +490,21 @@ async function revertRows(root: string, path: string, file: FileDiff, ids: strin
   return { ok: true, removed: plan.removed, restored: plan.restored }
 }
 
+/** Answers a request only if the panel is on the generation it loaded: after a reload every row
+ *  it holds belongs to a snapshot the worker no longer has. One rule, one place. */
+function onCache<In extends { gen: number }, Out>(payload: In, run: (payload: In) => Promise<Out>): Promise<Out | { stale: true }> {
+  if (!isFresh(payload.gen)) return Promise.resolve({ stale: true })
+  return run(payload)
+}
+
+/** The one staleness test: a handler that parses its own payload uses it directly. */
+const isFresh = (gen: number | undefined): boolean => gen === cache.gen
+
+/** The cached rows of one file: `null` once it stopped being changed (or the workspace moved). */
+function cachedFile(root: string, path: string): FileDiff | null {
+  return (cache.repos.get(root) ?? []).find((file) => file.path === path) ?? null
+}
+
 export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('diff.load', async () => {
     try {
@@ -553,36 +568,37 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('diff.file', async ({ gen, root, path, ws }) => {
-    if (gen !== cache.gen) return { stale: true }
-    const cached = (cache.repos.get(root) ?? []).find((candidate) => candidate.path === path)
-    if (!cached) return { error: 'file_changed' }
-    if (ws === false) {
-      const args = ['diff', 'HEAD', '--no-color', '--no-ext-diff', '-w', '--', path]
-      const out = await git(root, args)
-      // An empty -w output means the change was whitespace-only, not "file gone": only an
-      // untracked file (no git diff at all) falls back to the cached rows.
-      if (out.code === 0) {
-        const fresh = parseDiff(out.stdout).find((f) => f.path === path || f.oldPath === path)
-        if (fresh) {
-          await decorateFile(fresh)
-          return bounded(fresh, root, path)
-        }
-        const known = (await git(root, ['status', '--porcelain', '-z', '--', path])).stdout
-        if (!known.startsWith('??') && known.length > 0) {
-          return bounded({ ...cached, hunks: [], additions: 0, deletions: 0 }, root, path)
+  orca.panels.handle('diff.file', (payload) =>
+    onCache(payload, async ({ root, path, ws }) => {
+      const cached = cachedFile(root, path)
+      if (!cached) return { error: 'file_changed' }
+      if (ws === false) {
+        const args = ['diff', 'HEAD', '--no-color', '--no-ext-diff', '-w', '--', path]
+        const out = await git(root, args)
+        // An empty -w output means the change was whitespace-only, not "file gone": only an
+        // untracked file (no git diff at all) falls back to the cached rows.
+        if (out.code === 0) {
+          const fresh = parseDiff(out.stdout).find((f) => f.path === path || f.oldPath === path)
+          if (fresh) {
+            await decorateFile(fresh)
+            return bounded(fresh, root, path)
+          }
+          const known = (await git(root, ['status', '--porcelain', '-z', '--', path])).stdout
+          if (!known.startsWith('??') && known.length > 0) {
+            return bounded({ ...cached, hunks: [], additions: 0, deletions: 0 }, root, path)
+          }
         }
       }
-    }
-    await decorateFile(cached)
-    return bounded(cached, root, path)
-  })
+      await decorateFile(cached)
+      return bounded(cached, root, path)
+    })
+  )
 
   // ⌘F over the rows the worker already parsed: the panel gets where a match is, so it can
   // build just the row a jump lands on instead of every row of every file.
   orca.panels.handle('diff.search', async (payload) => {
     const { gen, q } = (payload ?? {}) as { gen?: number; q?: string }
-    if (gen !== cache.gen) return { stale: true }
+    if (!isFresh(gen)) return { stale: true }
     const needle = String(q ?? '').trim().toLowerCase()
     if (!needle) return { total: 0, files: 0, hits: [] }
     const hits: { root: string; path: string; hunk: number; row: number; id: string }[] = []
@@ -612,123 +628,128 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { total, files: new Set(hits.map((hit) => hit.root + '\u0000' + hit.path)).size, hits }
   })
 
-  orca.panels.handle('diff.context', async ({ gen, root, path, from, count, side }) => {
-    if (gen !== cache.gen) return { stale: true }
-    const cached = (cache.repos.get(root) ?? []).find((candidate) => candidate.path === path)
-    if (!cached || cached.binary) return { error: 'file_changed' }
-    const start = Math.max(1, from)
-    const take = Math.min(Math.max(1, count), 2000)
-    const split = (text: string) => {
-      const lines = text.split('\n')
-      if (lines.length && lines[lines.length - 1] === '') lines.pop()
-      return lines.slice(start - 1, start - 1 + take)
-    }
-    try {
-      if (side === 'old') {
-        const out = await git(root, ['show', 'HEAD:' + path])
-        if (out.code !== 0) return { lines: [] }
-        return { lines: split(out.stdout) }
+  orca.panels.handle('diff.context', (payload) =>
+    onCache(payload, async ({ root, path, from, count, side }) => {
+      const cached = cachedFile(root, path)
+      if (!cached || cached.binary) return { error: 'file_changed' }
+      const start = Math.max(1, from)
+      const take = Math.min(Math.max(1, count), 2000)
+      const split = (text: string) => {
+        const lines = text.split('\n')
+        if (lines.length && lines[lines.length - 1] === '') lines.pop()
+        return lines.slice(start - 1, start - 1 + take)
       }
-      const full = resolve(root, path)
-      const info = await stat(full)
-      if (!info.isFile() || info.size > MAX_FILE_BYTES) return { error: 'binary' }
-      const bytes = await readFile(full)
-      if (bytes.includes(0)) return { error: 'binary' }
-      return { lines: split(bytes.toString('utf8')) }
-    } catch {
-      return { error: 'file_changed' }
-    }
-  })
+      try {
+        if (side === 'old') {
+          const out = await git(root, ['show', 'HEAD:' + path])
+          if (out.code !== 0) return { lines: [] }
+          return { lines: split(out.stdout) }
+        }
+        const full = resolve(root, path)
+        const info = await stat(full)
+        if (!info.isFile() || info.size > MAX_FILE_BYTES) return { error: 'binary' }
+        const bytes = await readFile(full)
+        if (bytes.includes(0)) return { error: 'binary' }
+        return { lines: split(bytes.toString('utf8')) }
+      } catch {
+        return { error: 'file_changed' }
+      }
+    })
+  )
 
   // One blame at a time is fast even on big repos; the cache keeps re-hovers free.
-  orca.panels.handle('diff.blame', async ({ gen, root, path, side, line }) => {
-    if (gen !== cache.gen) return { stale: true }
-    const key = root + '\u0000' + path + '\u0000' + side + line
-    const hit = blameCache.get(key)
-    if (hit) return hit
-    const args = ['blame', '--porcelain', '-L', `${line},${line}`]
-    if (side === 'old') args.push('HEAD') // a deleted line only exists in HEAD
-    args.push('--', path)
-    const out = await git(root, args, 200_000)
-    const answer = parseBlame(out)
-    if (blameCache.size >= 4096) blameCache.clear()
-    blameCache.set(key, answer)
-    return answer
-  })
+  orca.panels.handle('diff.blame', (payload) =>
+    onCache(payload, async ({ root, path, side, line }) => {
+      const key = root + '\u0000' + path + '\u0000' + side + line
+      const hit = blameCache.get(key)
+      if (hit) return hit
+      const args = ['blame', '--porcelain', '-L', `${line},${line}`]
+      if (side === 'old') args.push('HEAD') // a deleted line only exists in HEAD
+      args.push('--', path)
+      const out = await git(root, args, 200_000)
+      const answer = parseBlame(out)
+      if (blameCache.size >= 4096) blameCache.clear()
+      blameCache.set(key, answer)
+      return answer
+    })
+  )
 
-  orca.panels.handle('diff.history', async ({ gen, root, path }) => {
-    if (gen !== cache.gen) return { stale: true }
-    const out = await git(
-      root,
-      ['log', '-n', '80', '--follow', '--date-order', '--pretty=format:%H%x00%an%x00%at%x00%s', '--', path],
-      400_000
-    )
-    if (out.code !== 0) return { error: 'no_history' }
-    const commits: { h: string; a: string; t: number; s: string }[] = []
-    for (const entry of out.stdout.split('\n')) {
-      const [h, a, t, s] = entry.split('\u0000')
-      if (h) commits.push({ h, a: a || '', t: Number(t) || 0, s: s || '' })
-    }
-    return { commits }
-  })
+  orca.panels.handle('diff.history', (payload) =>
+    onCache(payload, async ({ root, path }) => {
+      const out = await git(
+        root,
+        ['log', '-n', '80', '--follow', '--date-order', '--pretty=format:%H%x00%an%x00%at%x00%s', '--', path],
+        400_000
+      )
+      if (out.code !== 0) return { error: 'no_history' }
+      const commits: { h: string; a: string; t: number; s: string }[] = []
+      for (const entry of out.stdout.split('\n')) {
+        const [h, a, t, s] = entry.split('\u0000')
+        if (h) commits.push({ h, a: a || '', t: Number(t) || 0, s: s || '' })
+      }
+      return { commits }
+    })
+  )
 
   // GitLens's stash list: `git stash list` refs, each with the file summaries of its diff.
-  orca.panels.handle('diff.stashes', async ({ gen, root }) => {
-    if (gen !== cache.gen) return { stale: true }
-    // `git stash list` mangles custom formats; `git log -g refs/stash` is the same walk.
-    const out = await git(root, ['log', '-g', '-n', '80', 'refs/stash', '--pretty=format:%gd%x00%s%x00%ct'], 400_000)
-    if (out.code !== 0) return { error: 'no_stashes' }
-    const stashes: StashAnswer['stashes'] = []
-    for (const entry of out.stdout.split('\n')) {
-      const [ref, message, when] = entry.split('\u0000')
-      if (!ref) continue
-      stashes.push({ ref, message: message || ref, when: Number(when) || 0, files: [] })
-    }
-    // `--name-status` says which kind of change each file is; numstat (same order) has the counts.
-    // -z gives NUL-separated, unquoted paths: C-style octal escapes would mangle non-ASCII
-    // names (and the escaped path would not even match a file when passed back to git).
-    // The stash walks run in parallel; stashes are few but each costs two git calls.
-    await Promise.all(stashes.map(async (stash) => {
-      const names = await git(root, ['stash', 'show', '--name-status', '--format=', '-z', stash.ref], 400_000)
-      const nums = await git(root, ['stash', 'show', '--numstat', '--format=', '-z', stash.ref], 400_000)
-      if (names.code !== 0 || nums.code !== 0) return
-      const counts = new Map<string, { additions: number; deletions: number }>()
-      for (const rec of nums.stdout.split('\0')) {
-        const [add, del, ...rest] = rec.split('\t')
-        if (rest.length === 1) counts.set(rest[0], { additions: Number(add) || 0, deletions: Number(del) || 0 })
+  orca.panels.handle('diff.stashes', (payload) =>
+    onCache(payload, async ({ root }) => {
+      // `git stash list` mangles custom formats; `git log -g refs/stash` is the same walk.
+      const out = await git(root, ['log', '-g', '-n', '80', 'refs/stash', '--pretty=format:%gd%x00%s%x00%ct'], 400_000)
+      if (out.code !== 0) return { error: 'no_stashes' }
+      const stashes: StashAnswer['stashes'] = []
+      for (const entry of out.stdout.split('\n')) {
+        const [ref, message, when] = entry.split('\u0000')
+        if (!ref) continue
+        stashes.push({ ref, message: message || ref, when: Number(when) || 0, files: [] })
       }
-      const recs = names.stdout.split('\0')
-      for (let i = 0; i < recs.length; ) {
-        const code = recs[i]
-        const path = recs[i + 1]
-        if (!code || !path) break
-        // A rename or copy is status NUL old NUL new: the file opens under its new name, as one
-        // modified file — a stash list has no rename badge of its own.
-        if (code.startsWith('R') || code.startsWith('C')) {
-          const renamed = recs[i + 2] || path
-          stash.files.push({ path: renamed, status: 'M', ...(counts.get(path) ?? { additions: 0, deletions: 0 }) })
-          i += 3
-          continue
+      // `--name-status` says which kind of change each file is; numstat (same order) has the counts.
+      // -z gives NUL-separated, unquoted paths: C-style octal escapes would mangle non-ASCII
+      // names (and the escaped path would not even match a file when passed back to git).
+      // The stash walks run in parallel; stashes are few but each costs two git calls.
+      await Promise.all(stashes.map(async (stash) => {
+        const names = await git(root, ['stash', 'show', '--name-status', '--format=', '-z', stash.ref], 400_000)
+        const nums = await git(root, ['stash', 'show', '--numstat', '--format=', '-z', stash.ref], 400_000)
+        if (names.code !== 0 || nums.code !== 0) return
+        const counts = new Map<string, { additions: number; deletions: number }>()
+        for (const rec of nums.stdout.split('\0')) {
+          const [add, del, ...rest] = rec.split('\t')
+          if (rest.length === 1) counts.set(rest[0], { additions: Number(add) || 0, deletions: Number(del) || 0 })
         }
-        const status: FileDiff['status'] = code === 'A' ? 'A' : code === 'D' ? 'D' : 'M'
-        stash.files.push({ path, status, ...(counts.get(path) ?? { additions: 0, deletions:0 }) })
-        i += 2
-      }
-    }))
-    return { stashes }
-  })
+        const recs = names.stdout.split('\0')
+        for (let i = 0; i < recs.length; ) {
+          const code = recs[i]
+          const path = recs[i + 1]
+          if (!code || !path) break
+          // A rename or copy is status NUL old NUL new: the file opens under its new name, as one
+          // modified file — a stash list has no rename badge of its own.
+          if (code.startsWith('R') || code.startsWith('C')) {
+            const renamed = recs[i + 2] || path
+            stash.files.push({ path: renamed, status: 'M', ...(counts.get(path) ?? { additions: 0, deletions: 0 }) })
+            i += 3
+            continue
+          }
+          const status: FileDiff['status'] = code === 'A' ? 'A' : code === 'D' ? 'D' : 'M'
+          stash.files.push({ path, status, ...(counts.get(path) ?? { additions: 0, deletions:0 }) })
+          i += 2
+        }
+      }))
+      return { stashes }
+    })
+  )
 
   // One stash's version of one file: a two-sided diff against the stash's base commit.
-  orca.panels.handle('diff.stash', async ({ gen, root, path, ref }) => {
-    if (gen !== cache.gen) return { stale: true }
-    if (!/^[0-9a-zA-Z]{1,40}(\^[0-9]+)?$|^stash@\{[0-9]+\}$/.test(ref)) return { error: 'no_stash' }
-    const out = await git(root, ['diff', '--no-color', '--no-ext-diff', '-U3', ref + '^', ref, '--', path])
-    if (out.code !== 0) return { error: 'no_stash' }
-    const file = parseDiff(out.stdout).find((f) => f.path === path || f.oldPath === path)
-    if (!file) return { error: 'file_changed' }
-    await decorateFile(file)
-    return bounded(file, root, path, false)
-  })
+  orca.panels.handle('diff.stash', (payload) =>
+    onCache(payload, async ({ root, path, ref }) => {
+      if (!/^[0-9a-zA-Z]{1,40}(\^[0-9]+)?$|^stash@\{[0-9]+\}$/.test(ref)) return { error: 'no_stash' }
+      const out = await git(root, ['diff', '--no-color', '--no-ext-diff', '-U3', ref + '^', ref, '--', path])
+      if (out.code !== 0) return { error: 'no_stash' }
+      const file = parseDiff(out.stdout).find((f) => f.path === path || f.oldPath === path)
+      if (!file) return { error: 'file_changed' }
+      await decorateFile(file)
+      return bounded(file, root, path, false)
+    })
+  )
 
   // A header action the frame cannot do itself: the sandbox blocks clipboard writes there.
   orca.panels.handle('diff.copy', async ({ text }) => {
@@ -739,29 +760,31 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // GitLens's `Restore Changes`: the whole file back to one revision, worktree only — the
   // index keeps whatever the reader staged, exactly like VS Code's restore.
-  orca.panels.handle('diff.restore', async ({ gen, root, path, ref }) => {
-    if (gen !== cache.gen) return { stale: true }
-    if (await inConflict(root)) return { error: 'conflict' }
-    const target = (ref ?? '').trim() || 'HEAD'
-    if (target.startsWith('-') || !/^[A-Za-z0-9._/~^@{}-]{1,200}$/.test(target)) return { error: 'no_ref' }
-    if ((await git(root, ['rev-parse', '--verify', '--quiet', target + '^{commit}'])).code !== 0) return { error: 'no_ref' }
-    const full = resolve(root, path)
-    const before = await readFile(full).catch(() => null)
-    if (before) await backup(root, path, before)
-    const out = await git(root, ['restore', '--source=' + target, '--worktree', '--', path])
-    // An untracked path is not in any revision: git says so, and nothing was written.
-    if (out.code !== 0) return { error: 'restore_failed' }
-    if (before) pushUndo({ file: full, bytes: before, wrote: await readFile(full).catch(() => null) })
-    return { ok: true }
-  })
+  orca.panels.handle('diff.restore', (payload) =>
+    onCache(payload, async ({ root, path, ref }) => {
+      if (await inConflict(root)) return { error: 'conflict' }
+      const target = (ref ?? '').trim() || 'HEAD'
+      if (target.startsWith('-') || !/^[A-Za-z0-9._/~^@{}-]{1,200}$/.test(target)) return { error: 'no_ref' }
+      if ((await git(root, ['rev-parse', '--verify', '--quiet', target + '^{commit}'])).code !== 0) return { error: 'no_ref' }
+      const full = resolve(root, path)
+      const before = await readFile(full).catch(() => null)
+      if (before) await backup(root, path, before)
+      const out = await git(root, ['restore', '--source=' + target, '--worktree', '--', path])
+      // An untracked path is not in any revision: git says so, and nothing was written.
+      if (out.code !== 0) return { error: 'restore_failed' }
+      if (before) pushUndo({ file: full, bytes: before, wrote: await readFile(full).catch(() => null) })
+      return { ok: true }
+    })
+  )
 
-  orca.panels.handle('diff.revert', async ({ gen, root, path, ids }) => {
-    if (gen !== cache.gen) return { stale: true }
-    const cached = (cache.repos.get(root) ?? []).find((candidate) => candidate.path === path)
-    if (!cached) return { error: 'file_changed' }
-    if (!Array.isArray(ids) || !ids.length) return { error: 'nothing' }
-    return revertRows(root, path, cached, ids)
-  })
+  orca.panels.handle('diff.revert', (payload) =>
+    onCache(payload, async ({ root, path, ids }) => {
+      const cached = cachedFile(root, path)
+      if (!cached) return { error: 'file_changed' }
+      if (!Array.isArray(ids) || !ids.length) return { error: 'nothing' }
+      return revertRows(root, path, cached, ids)
+    })
+  )
 
   orca.panels.handle('diff.undo', async () => {
     const last = lastWrites[lastWrites.length - 1]
@@ -779,16 +802,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { ok: true, file: last.file, remaining: lastWrites.length }
   })
 
-  orca.panels.handle('diff.commit', async ({ gen, root, path, hash }) => {
-    if (gen !== cache.gen) return { stale: true }
-    if (!/^[0-9a-f]{4,40}$/.test(hash)) return { error: 'no_commit' }
-    const out = await git(root, ['show', '--format=', '--no-color', '--no-ext-diff', '-U3', hash, '--', path])
-    if (out.code !== 0) return { error: 'no_commit' }
-    // A merge commit has no single two-sided diff; git prints a combined "@@@" diff instead.
-    if (out.stdout.startsWith('@@@') || out.stdout.includes('\n@@@')) return { error: 'merge_commit' }
-    const file = parseDiff(out.stdout).find((f) => f.path === path || f.oldPath === path)
-    if (!file) return { error: 'file_changed' }
-    await decorateFile(file)
-    return bounded(file, root, path, false)
-  })
+  orca.panels.handle('diff.commit', (payload) =>
+    onCache(payload, async ({ root, path, hash }) => {
+      if (!/^[0-9a-f]{4,40}$/.test(hash)) return { error: 'no_commit' }
+      const out = await git(root, ['show', '--format=', '--no-color', '--no-ext-diff', '-U3', hash, '--', path])
+      if (out.code !== 0) return { error: 'no_commit' }
+      // A merge commit has no single two-sided diff; git prints a combined "@@@" diff instead.
+      if (out.stdout.startsWith('@@@') || out.stdout.includes('\n@@@')) return { error: 'merge_commit' }
+      const file = parseDiff(out.stdout).find((f) => f.path === path || f.oldPath === path)
+      if (!file) return { error: 'file_changed' }
+      await decorateFile(file)
+      return bounded(file, root, path, false)
+    })
+  )
 }

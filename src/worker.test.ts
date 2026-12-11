@@ -400,6 +400,39 @@ test('expanding a gap whose sides drifted reads the old text from HEAD', async (
   await worker.deactivate()
 })
 
+// Every cached handler goes through the same staleness gate: a snapshot's generation is the
+// panel's only claim on it, so a request from an older one must never read the new rows.
+test('a request from a generation the cache has moved past is refused', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
+  const one = repo(join(root, 'one'), { 'a.ts': 'const a = 1\n' })
+  writeFileSync(join(one.path, 'a.ts'), 'const a = 2\n')
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': {
+        workspaces: [{ id: 'w1', kind: 'worktree', name: 'demo', path: root, branch: 'main', hostId: null }],
+        truncated: false
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const snap = await worker.request('diff.load')
+  const stale = snap.gen + 1
+  for (const [type, payload] of [
+    ['diff.file', { root: one.path, path: 'a.ts' }],
+    ['diff.context', { root: one.path, path: 'a.ts', from: 1, count: 2 }],
+    ['diff.history', { root: one.path, path: 'a.ts' }],
+    ['diff.stashes', { root: one.path }],
+    ['diff.blame', { root: one.path, path: 'a.ts', side: 'new', line: 1 }]
+  ] as const) {
+    const answer = await worker.request(type, { ...payload, gen: stale })
+    assert.equal(answer.stale, true, type + ' read a stale cache')
+    assert.equal(answer.error, undefined, type + ' answered an error instead of stale')
+  }
+
+  await worker.deactivate()
+})
+
 test('a picked line longer than the view keeps its cell cut, and still reverts', async () => {
   const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
   const long = 'const x = ' + 'a'.repeat(700)
