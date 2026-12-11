@@ -13,7 +13,7 @@ export type WriteAnswer = { stale?: boolean; ok?: boolean; error?: string; remov
 export type UndoAnswer = { ok: boolean; file?: string; remaining?: number; error?: string }
 
 /** The bytes a write replaced, newest last. `null` means the write created the file. */
-type Entry = { file: string; bytes: Buffer | null; wrote: Buffer | null }
+type Entry = { root: string; file: string; bytes: Buffer | null; wrote: Buffer | null }
 
 type Git = (cwd: string, args: string[]) => Promise<{ code: number; stdout: string }>
 
@@ -88,7 +88,7 @@ export function createWrites(git: Git, maxBytes: number) {
     await backup(git, root, path, bytes)
     const next = Buffer.from(plan.out.join('\n') + (finalNewline ? '\n' : ''), 'utf8')
     await writeFile(full, next)
-    pushUndo({ file: full, bytes, wrote: next })
+    pushUndo({ root, file: full, bytes, wrote: next })
     return { ok: true, removed: plan.removed, restored: plan.restored }
   }
 
@@ -109,7 +109,7 @@ export function createWrites(git: Git, maxBytes: number) {
     if (out.code !== 0) return { error: 'restore_failed' }
     // Even when there was no file to back up (a deleted path being restored) the write is
     // undoable — as a removal — or the bar would offer an older, unrelated undo instead.
-    pushUndo({ file: full, bytes: before, wrote: await readFile(full).catch(() => null) })
+    pushUndo({ root, file: full, bytes: before, wrote: await readFile(full).catch(() => null) })
     return { ok: true }
   }
 
@@ -117,6 +117,8 @@ export function createWrites(git: Git, maxBytes: number) {
   async function undoOne(): Promise<UndoAnswer> {
     const last = undo[undo.length - 1]
     if (!last) return { ok: false }
+    // The gate that guards a write guards its undo too: mid-merge the tree is git's to finish.
+    if (await inConflict(git, last.root)) return { ok: false, error: 'conflict', remaining: undo.length }
     const current = await readFile(last.file).catch(() => null)
     // The agent wrote the file after ours: the old bytes would drop that edit, and the step
     // is worth nothing any more, so it goes.

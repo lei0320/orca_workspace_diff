@@ -116,10 +116,15 @@ export function createSearch(deps: SearchDeps) {
 
   async function jump(step: number): Promise<void> {
     if (!hits.length) return
-    cur = (cur + step + hits.length) % hits.length
-    const hit = hits[cur]
-    const section = state.sections.get(FK.worktree(hit.root, hit.path))
-    if (section) {
+    const from = cur
+    for (let i = 0; i < hits.length; i++) {
+      cur = (cur + step + hits.length) % hits.length
+      const hit = hits[cur]
+      const key = FK.worktree(hit.root, hit.path)
+      const section = state.sections.get(key)
+      // A file the filter hides, or one showing a commit's rows, has no worktree row to land
+      // on: the hit is real but not here, so walk on instead of scrolling nowhere.
+      if (!section || section.style.display === 'none' || state.hist.get(key)?.commit) continue
       if (section.classList.contains('collapsed')) setCollapsed(section, false, true)
       // The row may sit past the built slab; render slabs until it exists.
       const table = section.querySelector('table.split, table.inline')
@@ -137,8 +142,11 @@ export function createSearch(deps: SearchDeps) {
         if (mark) mark.classList.add('cur')
         row.scrollIntoView({ block: 'center' })
       }
+      $('scount').textContent = cur + 1 + '/' + hits.length
+      return
     }
-    $('scount').textContent = cur + 1 + '/' + (hits.length || 1)
+    // Every hit is out of reach (a filtered list, or a stash view): the count stays honest.
+    cur = from
   }
 
   return {

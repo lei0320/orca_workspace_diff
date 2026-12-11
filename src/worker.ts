@@ -575,7 +575,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             total += seen
             matched.add(root + '\u0000' + file.path)
             if (hits.length < 500) {
-              hits.push({ root, path: file.path, hunk: hi, row: ri, id: (row.left ? row.left.n : '') + '-' + (row.right ? row.right.n : '') })
+              hits.push({ root, path: file.path, hunk: hi, row: ri, id: rowId(row) })
             }
           })
         })

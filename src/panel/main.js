@@ -1066,10 +1066,8 @@ import { createSearch } from './search.ts'
         $('treebtn').hidden = !files.length
         $('treebtn').disabled = files.length < 2
 
-        const keys = new Set()
         files.forEach((entry, index) => {
           const key = fileKey(entry)
-          keys.add(key)
           diffBox.append(fileSection(entry, index, multi))
           state.answers.want(fileJob(entry, key))
         })
@@ -1080,8 +1078,10 @@ import { createSearch } from './search.ts'
           else if (repo.truncated) diffBox.append(el('div', 'note', L.truncated))
         }
         list.render(files, multi)
-        // Files that left the diff must not stay in the collapsed set.
-        for (const key of state.collapsed) if (!keys.has(key)) state.collapsed.delete(key)
+        // Files that left the diff must not stay in the collapsed set. The filter is not
+        // leaving: a file it hides comes back folded, the way the reader left it.
+        for (const key of state.collapsed) if (!live.has(key)) state.collapsed.delete(key)
+        for (const key of state.handFold) if (!live.has(key)) state.handFold.delete(key)
         // Only now do the sections exist, so this is the first honest read of their state.
         updateFoldToggle()
         if (state.active) markActive(state.active)
@@ -1665,6 +1665,10 @@ import { createSearch } from './search.ts'
           // A hunk opens with context rows (git's -U3): the anchor is its first
           // changed row, not its first row.
           if (!tr.querySelector('td.code.add, td.code.del')) continue
+          // A file the filter hides has rows but no place on screen: skip it, or the jump
+          // spends a press on nothing.
+          const section = tr.closest('section.file')
+          if (section && section.style.display === 'none') continue
           const id = tr.dataset.key + '|' + tr.dataset.hunk
           if (id === group) continue
           group = id
@@ -1745,6 +1749,18 @@ import { createSearch } from './search.ts'
       $('stashbtn').onclick = () => {
         state.stashView = !state.stashView
         $('stashbtn').classList.toggle('on', state.stashView)
+        // A stash has no worktree rows, so no search hit can land while it is open: put the
+        // box away rather than count matches the reader cannot reach.
+        $('sbtn').hidden = state.stashView
+        if (state.stashView) {
+          $('sbtn').classList.remove('on')
+          $('sinput').hidden = true
+          if (search.has()) {
+            $('sinput').value = ''
+            search.set('')
+            applySearch()
+          }
+        }
         render()
       }
 

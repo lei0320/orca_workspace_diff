@@ -75,10 +75,29 @@ test('undo refuses when the file moved on, and drops that step', async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-test('a rejected restore leaves no undo step behind', async () => {
-  const { root } = await dir('one\n')
+test('a rejected restore leaves no undo step behind', async () => {  const { root } = await dir('one\n')
   const writes = createWrites(fakeGit(), 512_000)
   assert.equal((await writes.restore(root, 'a.ts', 'HEAD')).error, 'restore_failed')
   assert.equal((await writes.undo()).ok, false)
+  await rm(root, { recursive: true, force: true })
+})
+
+test('undo is refused while a merge owns the tree, and the step survives', async () => {
+  const { root, full } = await dir('one\nthree\nfour\n')
+  // The marker is what the conflict gate looks for; the same path git would report.
+  const merging = async (_cwd: string, args: string[]) =>
+    args[1] === '--git-path' && args[2] === 'MERGE_HEAD'
+      ? { code: 0, stdout: 'MERGE_HEAD' }
+      : (fakeGit() as any)(_cwd, args)
+  const writes = createWrites(merging as any, 512_000)
+  const [file] = parseDiff(DIFF)
+  assert.equal((await writes.revert(root, 'a.ts', file, ['2-2', '-3'])).ok, true)
+  await writeFile(join(root, 'MERGE_HEAD'), 'abc123\n')
+  const back = await writes.undo()
+  assert.equal(back.ok, false)
+  assert.equal(back.error, 'conflict')
+  // Nothing was written over the file the merge is still resolving.
+  assert.equal(await readFile(full, 'utf8'), 'one\ntwo\n')
+  assert.equal(back.remaining, 1)
   await rm(root, { recursive: true, force: true })
 })
