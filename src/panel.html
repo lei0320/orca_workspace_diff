@@ -793,6 +793,14 @@
         color: var(--on-surface);
         border-color: transparent;
       }
+      /* A gap that cannot be filled says why instead of looking like a button that died. */
+      td.gapband.failed .pill,
+      td.gapband.failed:hover .pill {
+        color: var(--del-marker);
+        border-color: var(--del-marker);
+        background: var(--surface);
+        cursor: default;
+      }
       td.ctx,
       /* The side a change has no line on: a quiet tonal void, not blank paper. */
       td.gap {

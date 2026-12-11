@@ -451,7 +451,18 @@ import { createSearch } from './search.ts'
           // A hunk that changed the line count leaves the two sides on different numbers: the old
           // cells then hold HEAD's lines, not the worktree's.
           const [res, old] = await Promise.all([ask('new'), ofrom === from ? null : ask('old')])
-          if (!res.lines?.length) return
+          // The snapshot moved under the fetch: this band belongs to a page that is gone.
+          if (res.stale || old?.stale) return load()
+          if (!res.lines?.length) {
+            // Nothing to splice: the file is gone or unreadable now. Say so — a band that
+            // looks clickable and does nothing reads as a broken button.
+            const why = localize(res.error || 'file_changed')
+            const pill = td.querySelector('.pill')
+            if (pill) pill.textContent = why
+            td.classList.add('failed')
+            td.setAttribute('aria-label', why)
+            return
+          }
           const hunk = answer.file.hunks[hunkIdx - 1] ?? answer.file.hunks[0]
           if (!hunk) return
           const rows = res.lines.map((text, i) => ({
