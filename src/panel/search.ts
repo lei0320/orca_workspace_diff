@@ -76,6 +76,7 @@ export function createSearch(deps: SearchDeps) {
     hits = answer.hits || []
     cur = prevRow ? hits.findIndex((hit) => hit.id === prevRow.id && hit.path === prevRow.path && hit.root === prevRow.root) : -1
     markBuilt(query.toLowerCase())
+    markCurrent(currentRow())
     const scount = $('scount')
     scount.hidden = false
     const total = answer.total || 0
@@ -114,6 +115,24 @@ export function createSearch(deps: SearchDeps) {
     markPanes(document.querySelectorAll('#diff td.code'), needle, 500)
   }
 
+  /**
+   * Only the match the reader stands on wears the "current" tone. Without dropping the old
+   * one first, a second Enter left two orange marks behind — and a re-render lost the tone
+   * altogether, because marks are rebuilt from text.
+   */
+  function markCurrent(row: any): void {
+    for (const mark of Array.from(document.querySelectorAll('#diff mark.hit.cur'))) mark.classList.remove('cur')
+    const mark = row ? row.querySelector('mark.hit') : null
+    if (mark) mark.classList.add('cur')
+  }
+
+  /** The built row the current hit lives in, or null when it is not on screen. */
+  function currentRow(): any {
+    const hit = hits[cur]
+    const section = hit ? state.sections.get(FK.worktree(hit.root, hit.path)) : null
+    return section ? section.querySelector('tr[data-row="' + hit.id + '"]') : null
+  }
+
   async function jump(step: number): Promise<void> {
     if (!hits.length) return
     const from = cur
@@ -138,12 +157,13 @@ export function createSearch(deps: SearchDeps) {
       // is what the worker-side count was meant to spare.
       if (row) {
         markPanes(row.querySelectorAll('td.code'), q.trim().toLowerCase(), 20)
-        const mark = row.querySelector('mark.hit')
-        if (mark) mark.classList.add('cur')
+        markCurrent(row)
         row.scrollIntoView({ block: 'center' })
+        $('scount').textContent = cur + 1 + '/' + hits.length
+        return
       }
-      $('scount').textContent = cur + 1 + '/' + hits.length
-      return
+      // A hit whose row will not build (a stale id, an answer that never landed) is not a
+      // landing: walk on, or the counter would claim a place the reader cannot see.
     }
     // Every hit is out of reach (a filtered list, or a stash view): the count stays honest.
     cur = from
@@ -158,6 +178,18 @@ export function createSearch(deps: SearchDeps) {
     apply,
     schedule,
     jump,
+    /**
+     * Marks live in the DOM, so a rebuilt section is plain text again. Re-marking the whole
+     * diff on every render would cost a scan per keystroke's worth of cells; the row the
+     * reader stands on is the one that has to keep its tone.
+     */
+    remark(): void {
+      if (!hits.length) return
+      const row = currentRow()
+      if (!row) return
+      markPanes(row.querySelectorAll('td.code'), q.trim().toLowerCase(), 20)
+      markCurrent(row)
+    },
     has: () => !!q.trim()
   }
 }

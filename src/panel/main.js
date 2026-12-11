@@ -1086,6 +1086,8 @@ import { createSearch } from './search.ts'
         // leaving: a file it hides comes back folded, the way the reader left it.
         for (const key of state.collapsed) if (!live.has(key)) state.collapsed.delete(key)
         for (const key of state.handFold) if (!live.has(key)) state.handFold.delete(key)
+        // A rebuilt table is plain text again: the match the reader stood on keeps its tone.
+        search.remark()
         // Only now do the sections exist, so this is the first honest read of their state.
         updateFoldToggle()
         if (state.active) markActive(state.active)
