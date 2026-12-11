@@ -417,6 +417,42 @@ test('expanding a gap whose sides drifted reads the old text from HEAD', async (
   await worker.deactivate()
 })
 
+// An answer holding an `undefined` value is not JSON, and the panel bridge refuses it with
+// "answered with a non-JSON value" — so a key the panel must not see has to be absent, not empty.
+test('a truncated answer carries no undefined field', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
+  const big = repo(join(root, 'big'), { 'big.ts': 'x\n' })
+  const lines = Array.from({ length: 6000 }, (_, i) => 'const value' + i + ' = "' + 'a'.repeat(80) + '"')
+  writeFileSync(join(big.path, 'big.ts'), lines.join('\n') + '\n')
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': {
+        workspaces: [{ id: 'w1', kind: 'worktree', name: 'demo', path: root, branch: 'main', hostId: null }],
+        truncated: false
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const snap = await worker.request('diff.load')
+  const answer = (await worker.request('diff.file', { gen: snap.gen, root: big.path, path: 'big.ts' })) as {
+    truncated: boolean
+    cut?: number
+    file?: object
+  }
+  assert.equal(answer.truncated, true)
+  assert.ok((answer.cut ?? 0) > 0)
+  const bad: string[] = []
+  const walk = (value: unknown, at: string) => {
+    if (value === undefined) bad.push(at)
+    else if (value && typeof value === 'object') for (const key of Object.keys(value)) walk((value as Record<string, unknown>)[key], at + '.' + key)
+  }
+  walk(answer, 'answer')
+  assert.deepEqual(bad, [])
+  assert.equal(Object.hasOwn(answer.file ?? {}, 'after'), false)
+  await worker.deactivate()
+})
+
 // ⌘F counts every match; only the jump list is capped, and a file with more matches than the
 // cap must still count as one file (it used to be dropped from the file count entirely).
 test('the search counts files over every match, not over the 500 kept hits', async () => {

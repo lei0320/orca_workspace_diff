@@ -409,8 +409,11 @@ async function bounded(file: FileDiff, root: string, path: string, tail = true):
     }
     if (rows.length) hunks.push({ header: hunk.header, rows })
   }
+  const answerFile = { ...whole, hunks }
   // A truncated answer drops the tail band: it would claim lines the worker is not sending.
-  return { file: { ...whole, hunks, ...(truncated ? { after: undefined } : {}) }, truncated, ...(cut ? { cut } : {}) }
+  // Dropped, not set to undefined — the panel bridge refuses an answer that is not JSON.
+  if (truncated) delete answerFile.after
+  return { file: answerFile, truncated, ...(cut ? { cut } : {}) }
 }
 
 /** A row's id in the panel (`oldN-newN`): the same string the picker keeps, so a request
