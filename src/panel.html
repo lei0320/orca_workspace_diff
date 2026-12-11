@@ -1750,19 +1750,19 @@
         const from = Number(td.dataset.from)
         const hunkIdx = Number(td.dataset.hunk)
         const take = Math.min(Number(td.dataset.count), all ? 2000 : 40)
+        const ofrom = Number(td.dataset.ofrom)
         try {
-          const res = await api.plugin.request('diff.context', {
-            gen: state.gen,
-            root: meta.root,
-            path: meta.path,
-            from,
-            count: take
-          })
+          const ask = (side) =>
+            api.plugin.request('diff.context', { gen: state.gen, root: meta.root, path: meta.path, from: side === 'old' ? ofrom : from, count: take, side })
+          // A hunk that changed the line count leaves the two sides on different numbers: the old
+          // cells then hold HEAD's lines, not the worktree's.
+          const [res, old] = await Promise.all([ask('new'), ofrom === from ? null : ask('old')])
           if (!res.lines?.length) return
           const hunk = answer.file.hunks[hunkIdx - 1] ?? answer.file.hunks[0]
           if (!hunk) return
           const rows = res.lines.map((text, i) => ({
-            left: { n: Number(td.dataset.ofrom) + i, text, kind: 'ctx' },
+            // A drifted gap asks HEAD for the old side; a HEAD that moved on may be shorter.
+            left: { n: ofrom + i, text: old ? old.lines?.[i] ?? '' : text, kind: 'ctx' },
             right: { n: from + i, text, kind: 'ctx' }
           }))
           if (hunkIdx === 0) hunk.rows.unshift(...rows)
@@ -2197,17 +2197,18 @@
       // section opens). `flushAll` instead builds every pending row — the honest state for
       // search and hunk navigation, which walk the whole table.
       function settle() {
+        const scroller = document.scrollingElement
+        const scroll = scroller ? scroller.scrollTop : 0
         // While a reload restores the reader's scroll target, slabs must cover THAT spot,
         // not the clamped position the half-built page currently sits at.
-        const base = state.scrollTarget != null
-          ? state.scrollTarget
-          : document.scrollingElement
-            ? document.scrollingElement.scrollTop
-            : 0
-        const need = base + window.innerHeight * 2
+        const base = state.scrollTarget != null ? state.scrollTarget : scroll
+        const limit = base + window.innerHeight * 2
         for (const table of document.querySelectorAll('#diff table.split, #diff table.inline')) {
           if (!table.__chunk) continue
-          while (table.__sentinel && table.__sentinel.getBoundingClientRect().top < need) table.__chunk()
+          // A folded file's body is display:none, so every rect reads as 0 — "at the top".
+          if (!table.getClientRects().length) continue
+          // rect.top is viewport-relative, the limit is document-absolute: add the scroll back.
+          while (table.__sentinel && table.__sentinel.getBoundingClientRect().top + scroll < limit) table.__chunk()
         }
       }
 
@@ -3278,7 +3279,8 @@
         if (!answer.ok) {
           state.undoReady = 0
           clearTimeout(state.undoTimer)
-          return syncSel(L.undoGone)
+          // A file the agent edited since the write stays as it is, and says so.
+          return syncSel(answer.error ? localize(answer.error) : L.undoGone)
         }
         await load()
         // A pick that spanned files wrote several files: undo them one click at a time.

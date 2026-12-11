@@ -371,6 +371,35 @@ test('an unborn repository still lists staged files, and diff.copy routes around
 
 // VS Code's Revert Selected Ranges and GitLens's Restore Changes both write the working tree,
 // so these cases check the file on disk, not only the answer.
+test('expanding a gap whose sides drifted reads the old text from HEAD', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
+  const shift = repo(join(root, 'shift'), { 's.ts': 'a\nb\nc\nd\ne\n' })
+  writeFileSync(join(shift.path, 's.ts'), 'a\nb\nNEW\nc\nd\ne\n')
+  writeFileSync(join(shift.path, 'fresh.ts'), 'x\n')
+  const host = mockHost({
+    results: {
+      'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] },
+      'workspace.list': {
+        workspaces: [{ id: 'w1', kind: 'worktree', name: 'demo', path: root, branch: 'main', hostId: null }],
+        truncated: false
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const snap = await worker.request('diff.load')
+  // A gap whose old and new numbers drifted holds HEAD's lines on the old side: the worktree
+  // line at the same index is a different line there.
+  const oldSide = await worker.request('diff.context', { gen: snap.gen, root: shift.path, path: 's.ts', from: 4, count: 2, side: 'old' })
+  const newSide = await worker.request('diff.context', { gen: snap.gen, root: shift.path, path: 's.ts', from: 5, count: 2 })
+  assert.deepEqual(oldSide.lines, ['d', 'e'])
+  assert.deepEqual(newSide.lines, ['d', 'e'])
+  // Untracked: HEAD has no such file, so the old side answers empty instead of failing.
+  const noOld = await worker.request('diff.context', { gen: snap.gen, root: shift.path, path: 'fresh.ts', from: 1, count: 1, side: 'old' })
+  assert.deepEqual(noOld.lines, [])
+
+  await worker.deactivate()
+})
+
 test('reverts picked rows in one write, undoes it, and restores the whole file', async () => {
   const root = mkdtempSync(join(tmpdir(), 'workspace-diff-'))
   const dir = repo(join(root, 'app'), { 'a.ts': 'one\ntwo\nthree\nfour\n' })
@@ -406,6 +435,18 @@ test('reverts picked rows in one write, undoes it, and restores the whole file',
   // One step of undo: the bytes the write replaced, back in place.
   assert.equal((await worker.request('diff.undo', {})).ok, true)
   assert.equal(readFileSync(file, 'utf8'), 'one\nTWO\nthree\n')
+
+  // An agent editing the file after the write makes undo a no-op: putting the old bytes back
+  // would drop that edit.
+  const undoPair = await worker.request('diff.revert', { gen: snap.gen, root: dir.path, path: 'a.ts', ids: [id(pair)] })
+  assert.equal(undoPair.ok, true)
+  writeFileSync(file, 'one\nAGENT WROTE THIS\nthree\n')
+  const refused = await worker.request('diff.undo', {})
+  assert.equal(refused.ok, false)
+  assert.equal(refused.error, 'stale')
+  assert.equal(readFileSync(file, 'utf8'), 'one\nAGENT WROTE THIS\nthree\n')
+  // The refused step is spent, not kept: the file is back where the diff expects it.
+  writeFileSync(file, 'one\nTWO\nthree\n')
 
   // A deletion at the end of the file goes back at the end.
   const restoredTail = await worker.request('diff.revert', { gen: snap.gen, root: dir.path, path: 'a.ts', ids: [id(tail)] })
@@ -447,7 +488,7 @@ test('reverts picked rows in one write, undoes it, and restores the whole file',
   // A pick that spanned two files writes two files: undo takes them back one per click,
   // newest first, and reports how many writes are still on the stack.
   // Drain the writes stacked by the scenarios above, so the stack starts empty here.
-  while ((await worker.request('diff.undo', {})).ok) { /* test scaffolding, not user action */ }
+  while ((await worker.request('diff.undo', {})).remaining) { /* test scaffolding, not user action */ }
   writeFileSync(file, 'one\nTWO\nthree\nfour\n')
   writeFileSync(join(dir.path, 'b.ts'), 'x\nY\n')
   const two = await worker.request('diff.load')

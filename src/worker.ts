@@ -44,9 +44,10 @@ declare module 'orca' {
      *  whitespace-only changes (GitLens's toggle); it re-runs git for just this file,
      *  the cache stays untouched. */
     'diff.file': { input: { gen: number; root: string; path: string; ws?: boolean }; output: FileAnswer }
-    /** GitHub-style local expand: `count` worktree lines from line `from` (1-based),
-     *  the skipped context a gap band stands for. */
-    'diff.context': { input: { gen: number; root: string; path: string; from: number; count: number }; output: ContextAnswer }
+    /** GitHub-style local expand: `count` lines from line `from` (1-based), the skipped
+     *  context a gap band stands for. `side:'old'` reads the HEAD text (a gap whose old and
+     *  new line numbers drifted apart must not show worktree lines under old numbers). */
+    'diff.context': { input: { gen: number; root: string; path: string; from: number; count: number; side?: 'old' | 'new' }; output: ContextAnswer }
     /** Picked rows, typed into the agent of the focused workspace as a diff block. */
     'diff.selection': { input: { files: Selection[]; copy?: boolean; draft?: boolean }; output: SelectionAnswer }
     /** GitHub's file action: open a file of the workspace in one of Orca's editor tabs. */
@@ -67,8 +68,8 @@ declare module 'orca' {
     'diff.revert': { input: { gen: number; root: string; path: string; ids: string[] }; output: WriteAnswer }
     /** `Restore Changes`: the whole worktree file back to one revision (HEAD by default). */
     'diff.restore': { input: { gen: number; root: string; path: string; ref?: string }; output: WriteAnswer }
-    /** The one step of undo a write keeps in reach. */
-    'diff.undo': { input: {}; output: { ok: boolean; file?: string; remaining?: number } }
+    /** The one step of undo a write keeps in reach: refused when the file changed since. */
+    'diff.undo': { input: {}; output: { ok: boolean; file?: string; remaining?: number; error?: string } }
   }
   interface PluginPanelEvents {
     /** A file of one of the workspace's repositories changed on disk, so the panel can reload. */
@@ -412,7 +413,14 @@ const stripCr = (line: string) => line.replace(/\r$/, '')
 
 // The bytes each write replaced, newest last: one undo step puts back the latest write, so a
 // pick that spanned files comes back one file per click instead of only the file written last.
-const lastWrites: { file: string; bytes: Buffer }[] = []
+// `wrote` is what the write left behind: undo refuses when the file moved on since.
+const lastWrites: { file: string; bytes: Buffer; wrote: Buffer | null }[] = []
+// Bounded: a long review session must not hold every replaced byte of it.
+const MAX_UNDO = 20
+function pushUndo(entry: { file: string; bytes: Buffer; wrote: Buffer | null }): void {
+  lastWrites.push(entry)
+  if (lastWrites.length > MAX_UNDO) lastWrites.shift()
+}
 
 /** A merge, rebase or cherry-pick in flight owns the index: a hand edit would confuse it. */
 async function inConflict(root: string): Promise<boolean> {
@@ -499,8 +507,9 @@ async function revertRows(root: string, path: string, file: FileDiff, ids: strin
     if (i < body.length && !drop.has(i)) out.push(body[i])
   }
   await backup(root, path, bytes)
-  await writeFile(full, Buffer.from(out.join('\n') + (finalNewline ? '\n' : ''), 'utf8'))
-  lastWrites.push({ file: full, bytes })
+  const next = Buffer.from(out.join('\n') + (finalNewline ? '\n' : ''), 'utf8')
+  await writeFile(full, next)
+  pushUndo({ file: full, bytes, wrote: next })
   return { ok: true, removed, restored }
 }
 
@@ -592,20 +601,29 @@ export default function activate(orca: OrcaWorkerApi): void {
     return bounded(cached, root, path)
   })
 
-  orca.panels.handle('diff.context', async ({ gen, root, path, from, count }) => {
+  orca.panels.handle('diff.context', async ({ gen, root, path, from, count, side }) => {
     if (gen !== cache.gen) return { stale: true }
     const cached = (cache.repos.get(root) ?? []).find((candidate) => candidate.path === path)
     if (!cached || cached.binary) return { error: 'file_changed' }
+    const start = Math.max(1, from)
+    const take = Math.min(Math.max(1, count), 2000)
+    const split = (text: string) => {
+      const lines = text.split('\n')
+      if (lines.length && lines[lines.length - 1] === '') lines.pop()
+      return lines.slice(start - 1, start - 1 + take)
+    }
     try {
+      if (side === 'old') {
+        const out = await git(root, ['show', 'HEAD:' + path])
+        if (out.code !== 0) return { lines: [] }
+        return { lines: split(out.stdout) }
+      }
       const full = resolve(root, path)
       const info = await stat(full)
       if (!info.isFile() || info.size > MAX_FILE_BYTES) return { error: 'binary' }
       const bytes = await readFile(full)
       if (bytes.includes(0)) return { error: 'binary' }
-      const lines = bytes.toString('utf8').split('\n')
-      if (lines.length && lines[lines.length - 1] === '') lines.pop()
-      const start = Math.max(1, from)
-      return { lines: lines.slice(start - 1, start - 1 + Math.min(Math.max(1, count), 2000)) }
+      return { lines: split(bytes.toString('utf8')) }
     } catch {
       return { error: 'file_changed' }
     }
@@ -722,7 +740,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const out = await git(root, ['restore', '--source=' + target, '--worktree', '--', path])
     // An untracked path is not in any revision: git says so, and nothing was written.
     if (out.code !== 0) return { error: 'restore_failed' }
-    if (before) lastWrites.push({ file: full, bytes: before })
+    if (before) pushUndo({ file: full, bytes: before, wrote: await readFile(full).catch(() => null) })
     return { ok: true }
   })
 
@@ -735,8 +753,17 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('diff.undo', async () => {
-    const last = lastWrites.pop()
+    const last = lastWrites[lastWrites.length - 1]
     if (!last) return { ok: false }
+    const current = await readFile(last.file).catch(() => null)
+    // The agent wrote the file after ours: the old bytes would drop that edit, and the step
+    // is worth nothing any more, so it goes.
+    const untouched = last.wrote ? !!current && current.equals(last.wrote) : !current
+    if (!untouched) {
+      lastWrites.pop()
+      return { ok: false, error: 'stale', remaining: lastWrites.length }
+    }
+    lastWrites.pop()
     await writeFile(last.file, last.bytes)
     return { ok: true, file: last.file, remaining: lastWrites.length }
   })
