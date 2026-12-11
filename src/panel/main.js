@@ -4,6 +4,7 @@
 import { ERRORS, FK, errorText, rowId } from './keys.ts'
 import { gapBefore, gluedToPrev, hunkHeader } from './gaps.ts'
 import { statBlocks, summaryText } from './stats.ts'
+import { createAnswers } from './answers.ts'
 
       // The frame installs `orca` as a global already; never redeclare that name.
       const api = window.orca
@@ -178,11 +179,13 @@ import { statBlocks, summaryText } from './stats.ts'
         gen: 0,
         active: null,
         loading: false,
-        token: 0,
-        queue: [],
-        inflight: 0,
+        // Where the reader was before a reload rebuilt the page; honored once the last
+        // answer lands, so the restore lands on a fully built page.
         scrollTarget: null,
-        loaded: {},
+        // The bulk file answers: queue, cache and staleness in one place (see answers.ts).
+        answers: null,
+        // Commit and stash diffs are fetched on demand, one at a time, and never queued.
+        extras: {},
         sections: new Map(),
         // Picked rows, per file: the ids chosen, the rows behind them, and repo/path.
         sel: new Map(),
@@ -440,7 +443,7 @@ import { statBlocks, summaryText } from './stats.ts'
       // recomputed because a grown hunk owns more rows than git reported.
       async function expandGap(td, key, all) {
         const meta = state.meta.get(key)
-        const answer = state.loaded[key]
+        const answer = state.answers.get(key)
         if (!meta || !answer?.file) return
         const from = Number(td.dataset.from)
         const hunkIdx = Number(td.dataset.hunk)
@@ -788,7 +791,7 @@ import { statBlocks, summaryText } from './stats.ts'
         // only to files the reader never folded by hand.
         else if (isViewed(entry) && !state.handFold.has(key)) setCollapsed(section, true)
         const body = el('div', 'body')
-        const cached = state.loaded[key]
+        const cached = state.answers.get(key)
         if (cached) fillBody(body, cached, key)
         else body.textContent = L.loadingFile
         section.append(body)
@@ -817,10 +820,10 @@ import { statBlocks, summaryText } from './stats.ts'
         if (!section) return
         const st = state.hist.get(key)
         if (!st) {
-          const answer = state.loaded[key]
+          const answer = state.answers.get(key)
           if (answer) fillBody(section.querySelector('.body'), answer, key)
         } else if (st.commit) {
-          const answer = state.loaded[FK.commit(key, st.commit)]
+          const answer = state.extras[FK.commit(key, st.commit)]
           if (answer) drawCommit(key, section, st.commit, answer)
         }
         // a history list needs no re-render: it is layout- and words-insensitive
@@ -992,25 +995,8 @@ import { statBlocks, summaryText } from './stats.ts'
         $('scount').textContent = (state.hitCur + 1) + '/' + (hits.length || 1)
       }
 
-      async function loadFile(entry, key, index, token) {
-        const section = $('file-' + index)
-        if (!section) return
-        const body = section.querySelector('.body')
-        try {
-          const answer = await api.plugin.request('diff.file', {
-            gen: state.gen,
-            root: entry.root,
-            path: entry.file.path,
-            ...(state.ws ? {} : { ws: false })
-          })
-          if (token !== state.token) return
-          if (answer.stale) return load()
-          state.loaded[key] = answer
-          rerender(key)
-        } catch (error) {
-          if (token !== state.token) return
-          if (!state.hist.has(key)) body.textContent = L.fileErr + localize(error && error.message ? error.message : String(error))
-        }
+      function fileJob(entry, key) {
+        return { key, entry }
       }
 
       // GitLens's file history: the commits that touched this file. The body swaps between
@@ -1023,13 +1009,12 @@ import { statBlocks, summaryText } from './stats.ts'
           btn.classList.remove('on')
           // A pick made in a commit diff belongs to a view that is closing.
           for (const hk of [...state.sel.keys()]) if (hk === key || FK.base(hk) === key) state.sel.delete(hk)
-          const answer = state.loaded[key]
+          const answer = state.answers.get(key)
           if (answer) fillBody(body, answer, key)
           else {
             // The worktree diff failed while the history view was open; queue it again,
             // or the file would sit on its loading note until the next full render.
-            state.queue.push({ entry, index: Number(section.id.slice(5)), key })
-            pump()
+            state.answers.want(fileJob(entry, key))
           }
           return
         }
@@ -1114,7 +1099,7 @@ import { statBlocks, summaryText } from './stats.ts'
         st.commit = hash
         const hkey = FK.commit(key, hash)
         body.textContent = ''
-        let answer = state.loaded[hkey]
+        let answer = state.extras[hkey]
         if (!answer) {
           body.append(el('div', 'note', L.loadingFile))
           try {
@@ -1128,7 +1113,7 @@ import { statBlocks, summaryText } from './stats.ts'
               state.hist.delete(key)
               return load()
             }
-            state.loaded[hkey] = answer
+            state.extras[hkey] = answer
           } catch (error) {
             state.hist.delete(key)
             const btn = section.querySelector('.histbtn')
@@ -1243,13 +1228,13 @@ import { statBlocks, summaryText } from './stats.ts'
         const pane = el('div', 'stashtail')
         card.append(pane)
         const skey = FK.stash(repo.path, stash.ref, file.path)
-        let answer = state.loaded[skey]
+        let answer = state.extras[skey]
         pane.append(el('div', 'note', L.loadingFile))
         try {
           if (!answer) {
             answer = await api.plugin.request('diff.stash', { gen: state.gen, root: repo.path, path: file.path, ref: stash.ref })
             if (answer.stale) return load()
-            state.loaded[skey] = answer
+            state.extras[skey] = answer
           }
         } catch (error) {
           pane.textContent = ''
@@ -1275,28 +1260,40 @@ import { statBlocks, summaryText } from './stats.ts'
         scheduleSearch()
       }
 
-      function pump() {
-        const token = state.token
-        // A search wants every file's rows, so it loads wider than the idle two-at-a-time.
-        const width = state.search.trim() ? 6 : 2
-        while (state.inflight < width && state.queue.length) {
-          const job = state.queue.shift()
-          state.inflight++
-          loadFile(job.entry, job.key, job.index, token).finally(() => {
-            // A reload already reset the counters; a stale job must not decrement the new ones.
-            if (token !== state.token) return
-            state.inflight--
-            // The queue drained: the page is fully built, so the exact scroll restore can
-            // land on it now (slabs covering the target were flushed as each file filled).
-            if (!state.queue.length && !state.inflight) {
-              const target = state.scrollTarget
-              state.scrollTarget = null
-              if (target != null && document.scrollingElement) document.scrollingElement.scrollTop = target
-            }
-            pump()
-          })
-        }
-      }
+      state.answers = createAnswers({
+        load: (job) =>
+          api.plugin.request('diff.file', {
+            gen: state.gen,
+            root: job.entry.root,
+            path: job.entry.file.path,
+            ...(state.ws ? {} : { ws: false })
+          }),
+        onFill: (job, answer) => {
+          // The snapshot moved under the fetch: this answer describes a page that is gone.
+          if (answer && answer.stale) {
+            state.answers.drop(job.key)
+            load()
+            return
+          }
+          rerender(job.key)
+        },
+        onFail: (job, error) => {
+          // The history view owns the body while it is open; its own error already shows there.
+          if (state.hist.has(job.key)) return
+          const section = state.sections.get(job.key)
+          const body = section ? section.querySelector('.body') : null
+          if (body) body.textContent = L.fileErr + localize(error && error.message ? error.message : String(error))
+        },
+        onIdle: () => {
+          // Every visible file is built, so slabs covering the remembered row are flushed and
+          // the exact scroll restore can land on the page as the reader left it.
+          const target = state.scrollTarget
+          state.scrollTarget = null
+          if (target != null && document.scrollingElement) document.scrollingElement.scrollTop = target
+        },
+        // A search wants every file's rows, so it loads wider than the idle two at a time.
+        width: () => (state.search.trim() ? 6 : 2)
+      })
 
       function renderEmpty(title, detail) {
         const box = el('div', 'empty')
@@ -1314,9 +1311,7 @@ import { statBlocks, summaryText } from './stats.ts'
 
       function render() {
         const data = state.data
-        state.token++
-        state.queue = []
-        state.inflight = 0
+        state.answers.reset()
         state.sections = new Map()
         // A view rebuild has no scroll target to honor: only load() re-arms one.
         state.scrollTarget = null
@@ -1432,7 +1427,7 @@ import { statBlocks, summaryText } from './stats.ts'
           const key = fileKey(entry)
           keys.add(key)
           diffBox.append(fileSection(entry, index, multi))
-          if (!state.loaded[key]) state.queue.push({ entry, index, key })
+          state.answers.want(fileJob(entry, key))
         })
         // A repository that failed or lost files to a cap says so: silence would read as "clean".
         for (const repo of repos) {
@@ -1445,7 +1440,6 @@ import { statBlocks, summaryText } from './stats.ts'
         for (const key of state.collapsed) if (!keys.has(key)) state.collapsed.delete(key)
         // Only now do the sections exist, so this is the first honest read of their state.
         updateFoldToggle()
-        pump()
         if (state.active) markActive(state.active)
         scheduleSearch()
       }
@@ -1689,6 +1683,8 @@ import { statBlocks, summaryText } from './stats.ts'
           state.data = data
           state.pendingName = ''
           state.gen = data.gen || 0
+          // A commit or stash diff describes the tree of the snapshot that asked for it.
+          state.extras = {}
           state.stashCache.clear()
           state.error = data && data.error ? data.error : null
         } catch (error) {
@@ -1707,7 +1703,7 @@ import { statBlocks, summaryText } from './stats.ts'
         // A reload can move or drop any row, so the picks and the rows on screen cannot outlive it.
         state.sel.clear()
         state.anchor = null
-        state.loaded = {}
+        state.answers.reset()
         state.rows.clear()
         state.hist.clear()
         // The picks died with the rows: the bar must not outlive the selection it counts.
@@ -1732,7 +1728,8 @@ import { statBlocks, summaryText } from './stats.ts'
         state.words = !state.words
         localStorage.setItem('wd-words', state.words ? '1' : '0')
         $('wordsbtn').classList.toggle('on', state.words)
-        for (const key of Object.keys(state.loaded)) rerender(key)
+        // Word marks ship with the rows, so a toggle only re-renders what is already cached.
+        for (const key of state.answers.keys()) rerender(key)
       }
       $('wsbtn').onclick = async () => {
         state.ws = !state.ws
@@ -1742,34 +1739,10 @@ import { statBlocks, summaryText } from './stats.ts'
         state.sel.clear()
         state.anchor = null
         syncSel('')
-        // Re-read only what is on screen; the file list itself is whitespace-insensitive.
-        for (const key of Object.keys(state.loaded)) {
-          // A commit or stash view is keyed by suffix; its rows are not the worktree's, so
-          // a whitespace toggle must not overwrite them with worktree answers.
-          if (FK.other(key)) continue
-          const section = state.sections.get(key)
-          const body = section ? section.querySelector('.body') : null
-          if (!body) {
-            // The filter hid this file: its cached rows parse under the old whitespace rule.
-            // Drop them, so render() queues a fresh fetch when the file comes back in sight.
-            delete state.loaded[key]
-            continue
-          }
-          const meta = state.meta.get(key)
-          try {
-            const answer = await api.plugin.request('diff.file', {
-              gen: state.gen,
-              root: meta.root,
-              path: meta.path,
-              ...(state.ws ? {} : { ws: false })
-            })
-            if (answer.stale) return load()
-            state.loaded[key] = answer
-            rerender(key)
-          } catch {
-            // leave the previous rows
-          }
-        }
+        // Every cached worktree answer is stale now: re-fetch them in place, rows staying
+        // on screen until their replacement lands. A commit or stash view is keyed by suffix
+        // and holds rows that are not the worktree's, so a whitespace toggle leaves it alone.
+        state.answers.refresh((key) => !FK.other(key))
       }
 
       function setSplit(split) {
@@ -1779,7 +1752,7 @@ import { statBlocks, summaryText } from './stats.ts'
         $('mode-split').setAttribute('aria-pressed', String(split))
         $('mode-inline').setAttribute('aria-pressed', String(!split))
         $('swap').hidden = !split
-        for (const key of Object.keys(state.loaded)) rerender(key)
+        for (const key of state.answers.keys()) rerender(key)
         updateActive()
       }
 
@@ -2243,7 +2216,7 @@ import { statBlocks, summaryText } from './stats.ts'
           state.search = value
           applySearch()
           // Marks land on built rows, so a search widens the loading queue.
-          pump()
+          state.answers.kick()
         }, 180)
       })
       // Cmd/Ctrl+F is the panel's own search: the page has no useful browser find.

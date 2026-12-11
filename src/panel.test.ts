@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { gapBefore, gluedToPrev, hunkHeader } from './panel/gaps.ts'
 import { ERRORS, FK, errorText, rowId } from './panel/keys.ts'
 import { statBlocks, summaryText } from './panel/stats.ts'
+import { createAnswers } from './panel/answers.ts'
 
 test('row keys name their view, and a commit or stash key never reads as a worktree key', () => {
   const wt = FK.worktree('/repo', 'src/a.ts')
@@ -93,4 +94,124 @@ test('a grown hunk recounts its own rows instead of trusting git', () => {
   // A hunk missing a side keeps whatever git said.
   assert.equal(hunkHeader('@@ -1,1 +1,1 @@', [{ right: { n: 3 } }]), '@@ -1,1 +1,1 @@')
   assert.equal(hunkHeader('@@ -1,1 +1,1 @@', []), '@@ -1,1 +1,1 @@')
+})
+
+test('an answer is fetched once, cached once, and a later want for it does nothing', async () => {
+  const calls: string[] = []
+  let width = 2
+  const answers = createAnswers<string>({
+    load: async (job) => {
+      calls.push(job.key)
+      return 'body:' + job.key
+    },
+    onFill: () => {},
+    onFail: () => {},
+    onIdle: () => {},
+    width: () => width
+  })
+  answers.want({ key: 'a' })
+  answers.want({ key: 'a' })
+  answers.want({ key: 'b' })
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual(calls.sort(), ['a', 'b'])
+  assert.equal(answers.get('a'), 'body:a')
+  // Cached: asking again must not queue a third fetch.
+  answers.want({ key: 'a' })
+  assert.equal(answers.idle(), true)
+})
+
+test('a reset drops the queue and every answer still in flight', async () => {
+  const fills: string[] = []
+  const release: Array<() => void> = []
+  const answers = createAnswers<string>({
+    load: (job) =>
+      new Promise<string>((resolve) => release.push(() => resolve('body:' + job.key))),
+    onFill: (job) => fills.push(job.key),
+    onFail: () => {},
+    onIdle: () => {},
+    width: () => 4
+  })
+  answers.want({ key: 'a' })
+  answers.want({ key: 'b' })
+  answers.reset()
+  // The old jobs land now: their answers belong to a page that no longer exists.
+  for (const done of release) done()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual(fills, [])
+  assert.equal(answers.get('a'), undefined)
+})
+
+test('the window widens mid-drain without re-fetching what already landed', async () => {
+  const calls: string[] = []
+  let width = 1
+  const answers = createAnswers<number>({
+    load: async (job) => {
+      calls.push(job.key)
+      return calls.length
+    },
+    onFill: () => {},
+    onFail: () => {},
+    onIdle: () => {},
+    width: () => width
+  })
+  for (const key of ['a', 'b', 'c', 'd']) answers.want({ key })
+  await Promise.resolve()
+  await Promise.resolve()
+  // One at a time, so the queue is still backed up when the search field opens.
+  assert.ok(calls.length <= 2)
+  width = 6
+  answers.kick()
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual(calls.sort(), ['a', 'b', 'c', 'd'])
+  // Widening re-pumps the queue; it must never re-run a job it already started.
+  assert.equal(new Set(calls).size, calls.length)
+})
+
+test('a refresh re-runs only the jobs it keeps, and keeps their rows until the new ones land', async () => {
+  const calls: string[] = []
+  const answers = createAnswers<string>({
+    load: async (job) => {
+      calls.push(job.key + ':' + calls.length)
+      return job.key
+    },
+    onFill: () => {},
+    onFail: () => {},
+    onIdle: () => {},
+    width: () => 6
+  })
+  answers.want({ key: 'worktree' })
+  answers.want({ key: 'commit\u0001abc' })
+  await Promise.resolve()
+  await Promise.resolve()
+  calls.length = 0
+  answers.refresh((key) => !key.includes('\u0001'))
+  assert.equal(answers.get('worktree'), 'worktree') // still there while the new answer is coming
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual(calls.map((c) => c.split(':')[0]), ['worktree'])
+})
+
+test('a failing job says so without becoming an answer', async () => {
+  const failed: string[] = []
+  const answers = createAnswers<string>({
+    load: async () => {
+      throw new Error('boom')
+    },
+    onFill: () => {},
+    onFail: (job) => failed.push(job.key),
+    onIdle: () => {},
+    width: () => 2
+  })
+  answers.want({ key: 'a' })
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual(failed, ['a'])
+  assert.equal(answers.get('a'), undefined)
+  assert.equal(answers.idle(), true)
 })

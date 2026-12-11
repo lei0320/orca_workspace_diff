@@ -1,6 +1,6 @@
 {
   "name": "orca-workspace-diff",
-  "version": "0.24.1",
+  "version": "0.24.2",
   "private": true,
   "type": "module",
   "description": "Orca plugin: the uncommitted changes of every repository in a workspace as a live, GitHub-style split diff.",
