@@ -33,6 +33,7 @@ import { statBlocks, summaryText } from './stats.ts'
             searchNone: '无匹配',
             moreRows: (n) => `还有 ${n} 行`,
             treeTitle: '按文件夹分组',
+            treeFoldTip: '点击收起/展开这个文件夹；Shift-点击整枝一起收起或展开',
             uncommitted: '未提交',
             blameOpen: '点开这个提交',
             histTitle: '查看提交历史',
@@ -108,6 +109,7 @@ import { statBlocks, summaryText } from './stats.ts'
             searchNone: 'No matches',
             moreRows: (n) => `${n} more lines`,
             treeTitle: 'Group by folder',
+            treeFoldTip: 'Click to fold this folder; Shift-click folds the whole branch',
             uncommitted: 'Uncommitted',
             blameOpen: 'Open this commit',
             histTitle: 'Show file history',
@@ -233,7 +235,7 @@ import { statBlocks, summaryText } from './stats.ts'
         viewed: readViewed(),
         // The grouped file list (GitLens's tree view).
         tree: localStorage.getItem('wd-tree') === '1',
-        treeFold: new Set(),
+        treeFold: readTreeFold(),
         // The last rendered file list, so a folder toggle can re-render the tree alone.
         listArgs: null,
         split: window.innerWidth >= 560
@@ -272,7 +274,7 @@ import { statBlocks, summaryText } from './stats.ts'
         $('branch').setAttribute('aria-label', '当前分支')
         $('refresh').setAttribute('aria-label', '重新加载变更')
         $('sbtn').setAttribute('aria-label', '搜索 diff 内容')
-        $('treebtn').setAttribute('aria-label', '按文件夹分组')
+        $('treebtn').setAttribute('aria-label', L.treeTitle)
         $('wsbtn').setAttribute('aria-label', L.wsTitle)
         $('wordsbtn').setAttribute('aria-label', '词级高亮')
         $('mode-split').setAttribute('aria-label', '并排显示新旧两列')
@@ -1412,7 +1414,7 @@ import { statBlocks, summaryText } from './stats.ts'
 
         // One file needs no table of contents: the section header already shows it.
         filesBox.hidden = files.length < 2
-        $('treebtn').hidden = files.length < 2
+        $('treebtn').hidden = !files.length
 
         const keys = new Set()
         files.forEach((entry, index) => {
@@ -1461,7 +1463,7 @@ import { statBlocks, summaryText } from './stats.ts'
         showSummary(files, args.inRepo)
         $('fold-toggle').hidden = files.length < 2
         $('files').hidden = files.length < 2
-        $('treebtn').hidden = files.length < 2
+        $('treebtn').hidden = !files.length
         renderList(files, args.multi)
         const empty = $('nomatch')
         empty.textContent = ''
@@ -1525,10 +1527,37 @@ import { statBlocks, summaryText } from './stats.ts'
         // The list is brand new: put the reader's place back on it.
         if (state.active != null) markActive(state.active)
       }
-      function leafCount(node) {
-        let n = 0
-        for (const child of node.children.values()) n += child.dir ? leafCount(child) : 1
-        return n
+      function readTreeFold() {
+        try {
+          const raw = JSON.parse(localStorage.getItem('wd-treefold') || '[]')
+          return new Set(Array.isArray(raw) ? raw.filter((key) => typeof key === 'string') : [])
+        } catch (error) {
+          return new Set()
+        }
+      }
+
+      function saveTreeFold() {
+        localStorage.setItem('wd-treefold', JSON.stringify([...state.treeFold]))
+      }
+
+      /** A folder row states what is inside it: files, and the change they add up to. */
+      function folderTotals(node) {
+        let files = 0
+        let adds = 0
+        let dels = 0
+        for (const child of node.children.values()) {
+          if (child.dir) {
+            const inside = folderTotals(child)
+            files += inside.files
+            adds += inside.adds
+            dels += inside.dels
+          } else {
+            files++
+            adds += child.entry.file.additions
+            dels += child.entry.file.deletions
+          }
+        }
+        return { files, adds, dels }
       }
 
       function folderIcon() {
@@ -1544,10 +1573,28 @@ import { statBlocks, summaryText } from './stats.ts'
         row.setAttribute('aria-expanded', String(!closed))
         const chev = el('span', 'chev')
         chev.innerHTML = '<svg class="codicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3.14598 5.85423L7.64598 10.3542C7.84098 10.5492 8.15798 10.5492 8.35298 10.3542L12.853 5.85423C13.048 5.65923 13.048 5.34223 12.853 5.14723C12.658 4.95223 12.341 4.95223 12.146 5.14723L7.99998 9.29323L3.85398 5.14723C3.65898 4.95223 3.34198 4.95223 3.14698 5.14723C2.95198 5.34223 2.95098 5.65423 3.14598 5.85423Z"/></svg>'
-        row.append(chev, folderIcon(), el('span', 'gname', node.name), el('span', 'gcount', String(leafCount(node))))
-        row.onclick = () => {
-          if (closed) state.treeFold.delete(node.key)
-          else state.treeFold.add(node.key)
+        const totals = folderTotals(node)
+        row.append(
+          chev,
+          folderIcon(),
+          el('span', 'gname', node.name),
+          el('span', 'gcount', String(totals.files)),
+          el('span', 'coarse add-count', '+' + totals.adds),
+          el('span', 'coarse del-count', '−' + totals.dels)
+        )
+        row.title = L.treeFoldTip
+        row.onclick = (event) => {
+          // Shift takes the whole branch with it: one click closes every folder inside.
+          const keys = []
+          const collect = (at) => {
+            if (!at.dir) return
+            keys.push(at.key)
+            for (const child of at.children.values()) collect(child)
+          }
+          if (event.shiftKey) collect(node)
+          else keys.push(node.key)
+          for (const key of keys) closed ? state.treeFold.delete(key) : state.treeFold.add(key)
+          saveTreeFold()
           if (state.listArgs) renderList(state.listArgs.files, state.listArgs.multi)
         }
         return row
