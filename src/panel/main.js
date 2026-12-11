@@ -8,6 +8,7 @@ import { createAnswers } from './answers.ts'
 import { createSections } from './sections.ts'
 import { createStashView } from './stash.ts'
 import { CHEVRON, COPY, FOLDER, OPEN, REVERT } from './icons.ts'
+import { createList } from './list.ts'
 import { createSearch } from './search.ts'
 
       // The frame installs `orca` as a global already; never redeclare that name.
@@ -238,11 +239,6 @@ import { createSearch } from './search.ts'
         status: '',
         // GitHub's "Viewed" per file: key -> the diff it was read at, so an edit re-opens it.
         viewed: readViewed(),
-        // The grouped file list (GitLens's tree view).
-        tree: localStorage.getItem('wd-tree') === '1',
-        treeFold: readTreeFold(),
-        // The last rendered file list, so a folder toggle can re-render the tree alone.
-        listArgs: null,
         split: window.innerWidth >= 560
       }
 
@@ -1083,7 +1079,7 @@ import { createSearch } from './search.ts'
           if (repo.error) diffBox.append(el('div', 'note', L.fileErr + repo.error))
           else if (repo.truncated) diffBox.append(el('div', 'note', L.truncated))
         }
-        renderList(files, multi)
+        list.render(files, multi)
         // Files that left the diff must not stay in the collapsed set.
         for (const key of state.collapsed) if (!keys.has(key)) state.collapsed.delete(key)
         // Only now do the sections exist, so this is the first honest read of their state.
@@ -1118,7 +1114,7 @@ import { createSearch } from './search.ts'
         $('files').hidden = files.length < 2
         $('treebtn').hidden = !files.length
         $('treebtn').disabled = files.length < 2
-        renderList(files, args.multi)
+        list.render(files, args.multi)
         const empty = $('nomatch')
         empty.textContent = ''
         if (files.length) empty.hidden = true
@@ -1145,160 +1141,10 @@ import { createSearch } from './search.ts'
         }
       }
 
-      // The table of contents: a flat list by default, GitLens's folder tree when toggled.
-      function renderList(files, multi) {
-        state.listArgs = { files, multi }
-        const box = $('files')
-        box.textContent = ''
-        if (!state.tree) {
-          files.forEach((entry, index) => box.append(flatRow(entry, index, multi, 0, false)))
-        } else {
-          const roots = new Map()
-          files.forEach((entry, index) => {
-            const parts = (multi ? entry.repo + '/' + entry.file.path : entry.file.path).split('/')
-            const name = parts.pop()
-            let level = roots
-            let prefix = ''
-            for (const part of parts) {
-              prefix = prefix ? prefix + '/' + part : part
-              if (!level.has(part)) level.set(part, { dir: true, name: part, key: prefix, children: new Map() })
-              level = level.get(part).children
-            }
-            level.set(name, { file: true, entry, index })
-          })
-          // A folder that no longer holds a change must not keep its fold key for good.
-          const known = new Set()
-          const markKeys = (nodes) => {
-            for (const node of nodes.values()) {
-              if (!node.dir) continue
-              known.add(node.key)
-              markKeys(node.children)
-            }
-          }
-          markKeys(roots)
-          let dropped = false
-          for (const key of state.treeFold) {
-            if (known.has(key)) continue
-            state.treeFold.delete(key)
-            dropped = true
-          }
-          if (dropped) saveTreeFold()
-          const walk = (nodes, depth) => {
-            const dirs = [...nodes.values()].filter((n) => n.dir).sort((a, b) => a.name.localeCompare(b.name))
-            const leafs = [...nodes.values()].filter((n) => n.file).sort((a, b) => a.entry.file.path.localeCompare(b.entry.file.path))
-            for (const node of dirs) {
-              const closed = state.treeFold.has(node.key)
-              box.append(folderRow(node, depth, closed))
-              if (!closed) walk(node.children, depth + 1)
-            }
-            for (const node of leafs) box.append(flatRow(node.entry, node.index, multi, depth, true))
-          }
-          walk(roots, 0)
-        }
-        // The list is brand new: put the reader's place back on it.
-        if (state.active) markActive(state.active)
-      }
-      function readTreeFold() {
-        try {
-          const raw = JSON.parse(localStorage.getItem('wd-treefold') || '[]')
-          return new Set(Array.isArray(raw) ? raw.filter((key) => typeof key === 'string') : [])
-        } catch (error) {
-          return new Set()
-        }
-      }
-
-      function saveTreeFold() {
-        localStorage.setItem('wd-treefold', JSON.stringify([...state.treeFold]))
-      }
-
-      /** A folder row states what is inside it: files, and the change they add up to. */
-      function folderTotals(node) {
-        let files = 0
-        let adds = 0
-        let dels = 0
-        for (const child of node.children.values()) {
-          if (child.dir) {
-            const inside = folderTotals(child)
-            files += inside.files
-            adds += inside.adds
-            dels += inside.dels
-          } else {
-            files++
-            adds += child.entry.file.additions
-            dels += child.entry.file.deletions
-          }
-        }
-        return { files, adds, dels }
-      }
-
-      function folderIcon() {
-        const span = el('span', 'fic')
-        span.innerHTML = FOLDER
-        return span
-      }
-
-      function folderRow(node, depth, closed) {
-        const row = el('button', 'fgroup' + (closed ? ' closed' : ''))
-        row.type = 'button'
-        row.style.paddingLeft = 8 + depth * 14 + 'px'
-        row.setAttribute('aria-expanded', String(!closed))
-        const chev = el('span', 'chev')
-        chev.innerHTML = CHEVRON
-        const totals = folderTotals(node)
-        row.append(
-          chev,
-          folderIcon(),
-          el('span', 'gname', node.name),
-          el('span', 'gcount', String(totals.files)),
-          el('span', 'coarse add-count', '+' + totals.adds),
-          el('span', 'coarse del-count', '−' + totals.dels)
-        )
-        row.title = L.treeFoldTip
-        row.onclick = (event) => {
-          // Shift takes the whole branch with it: one click closes every folder inside.
-          const keys = []
-          const collect = (at) => {
-            if (!at.dir) return
-            keys.push(at.key)
-            for (const child of at.children.values()) collect(child)
-          }
-          if (event.shiftKey) collect(node)
-          else keys.push(node.key)
-          for (const key of keys) closed ? state.treeFold.delete(key) : state.treeFold.add(key)
-          saveTreeFold()
-          if (state.listArgs) renderList(state.listArgs.files, state.listArgs.multi)
-        }
-        return row
-      }
-
-      function flatRow(entry, index, multi, depth, tree) {
-        const row = el('button', 'frow')
-        row.dataset.key = fileKey(entry)
-        if (isViewed(entry)) row.classList.add('seen')
-        if (depth) row.style.paddingLeft = 8 + depth * 14 + 'px'
-        row.title = multi ? entry.repo + '/' + entry.file.path : entry.file.path
-        const label = tree ? entry.file.path.split('/').pop() : multi ? entry.repo + '/' + entry.file.path : entry.file.path
-        row.append(el('span', 'badge st-' + entry.file.status, entry.file.status), el('span', 'label', label))
-        // A binary file has no line counts: "+0 −0" would read as "nothing changed".
-        if (entry.file.binary) row.append(el('span', 'bintag', L.binaryTag))
-        else
-          row.append(
-            el('span', 'coarse add-count', '+' + entry.file.additions),
-            el('span', 'coarse del-count', '−' + entry.file.deletions)
-          )
-        row.onclick = () => {
-          const target = sectionOf(entry)
-          if (!target) return
-          // A row for a folded file opens it: scrolling to a closed section shows no code.
-          if (target.classList.contains('collapsed')) setCollapsed(target, false, true)
-          target.scrollIntoView({ block: 'start' })
-          markActive(row.dataset.key)
-        }
-        return row
-      }
-
       // Rows and sections meet on the file key, never on a position: filtering rebuilds the
       // list with new positions while the sections keep the ones they were built with.
+      const list = createList({ $, el, L, state, FOLDER, CHEVRON, isViewed, fileKey, sectionOf, setCollapsed, markActive })
+
       function sectionOf(entry) {
         return state.sections.get(fileKey(entry)) || null
       }
@@ -1903,13 +1749,8 @@ import { createSearch } from './search.ts'
       }
 
       // The grouped file list toggle: re-renders the table of contents only.
-      if (state.tree) $('treebtn').classList.add('on')
-      $('treebtn').onclick = () => {
-        state.tree = !state.tree
-        localStorage.setItem('wd-tree', state.tree ? '1' : '0')
-        $('treebtn').classList.toggle('on', state.tree)
-        if (state.listArgs) renderList(state.listArgs.files, state.listArgs.multi)
-      }
+      if (list.on()) $('treebtn').classList.add('on')
+      $('treebtn').onclick = () => list.toggle()
 
       let filterTimer = null
       $('filter').addEventListener('input', (event) => {
