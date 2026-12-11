@@ -65,7 +65,7 @@
 从 GitHub 安装 —— Orca 会先打印一个 approval fingerprint，列出它将被授予的权限；加 `--approve` 再跑一次表示接受：
 
 ```bash
-orca plugin install lei0320/orca_workspace_diff --ref v0.24.14
+orca plugin install lei0320/orca_workspace_diff --ref v0.24.15
 orca plugin install lei0320/orca_workspace_diff --approve <fingerprint>
 ```
 
